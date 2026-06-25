@@ -1,0 +1,2489 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>デジタル採点システム</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- PDF.js -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+    <!-- jsPDF -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+    <!-- FontAwesome -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    
+    <style>
+        .drag-none { user-select: none; -webkit-user-drag: none; }
+        /* ハイライトボックスの暗転部分 */
+        .mask-top, .mask-bottom, .mask-left, .mask-right {
+            position: absolute;
+            background-color: rgba(0,0,0,0.4);
+            pointer-events: none;
+            z-index: 10;
+        }
+        /* スクロールバーのカスタマイズ */
+        ::-webkit-scrollbar { width: 8px; height: 8px; }
+        ::-webkit-scrollbar-track { background: #f1f5f9; border-radius: 4px; }
+        ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 4px; }
+        ::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
+        
+        /* 傾き補正用のグリッド背景 */
+        .rotation-grid {
+            position: absolute;
+            inset: -50%;
+            pointer-events: none;
+            background-image: 
+                linear-gradient(to right, rgba(59, 130, 246, 0.4) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(59, 130, 246, 0.4) 1px, transparent 1px);
+            background-size: 40px 40px;
+            background-position: center center;
+            z-index: 10;
+        }
+
+        /* 数値入力のスピンボタン非表示 */
+        .hide-arrows::-webkit-outer-spin-button,
+        .hide-arrows::-webkit-inner-spin-button {
+            -webkit-appearance: none;
+            margin: 0;
+        }
+        .hide-arrows {
+            -moz-appearance: textfield;
+        }
+    </style>
+</head>
+<body class="min-h-screen bg-slate-50 text-slate-800 font-sans selection:bg-blue-200 overflow-y-scroll">
+
+    <!-- Loading Overlay -->
+    <div id="processing-overlay" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm flex flex-col items-center justify-center z-[100] hidden">
+        <div class="animate-spin rounded-full h-16 w-16 border-b-4 border-white mb-4"></div>
+        <p class="text-white font-bold text-xl" id="processing-text">ファイルを処理中...</p>
+        <p class="text-slate-200 text-sm mt-2">PDFや画像データの変換を行っています</p>
+    </div>
+
+    <!-- 表示・フォント設定モーダル -->
+    <div id="display-settings-modal" class="fixed inset-0 bg-slate-900/80 z-[200] hidden flex-col items-center justify-center p-4">
+        <div class="bg-white rounded-2xl shadow-xl w-full max-w-md flex flex-col overflow-hidden animate-in fade-in zoom-in duration-200">
+            <div class="p-4 border-b border-slate-200 flex justify-between items-center bg-slate-50 shrink-0">
+                <h3 class="font-bold text-lg text-slate-800 flex items-center gap-2"><i class="fa-solid fa-palette"></i> 表示・フォント設定</h3>
+                <button id="btn-display-settings-close" class="text-slate-400 hover:text-slate-600 transition-colors"><i class="fa-solid fa-xmark text-xl"></i></button>
+            </div>
+            
+            <div class="p-6 overflow-y-auto space-y-6">
+                <!-- スタンプ設定 -->
+                <div class="space-y-3">
+                    <h4 class="font-bold text-slate-700 border-b pb-1">〇×スタンプ</h4>
+                    <div class="flex items-center gap-4">
+                        <span class="text-sm font-bold text-slate-600 w-16">サイズ</span>
+                        <input type="range" id="modal-stamp-size-slider" min="0.5" max="3.0" step="0.1" value="1.0" class="flex-1 accent-slate-500 cursor-pointer">
+                        <span id="modal-stamp-size-val" class="text-sm font-bold text-slate-600 w-10 text-right">1.0x</span>
+                    </div>
+                </div>
+
+                <!-- 採点設定 -->
+                <div class="space-y-3">
+                    <h4 class="font-bold text-slate-700 border-b pb-1">部分点などの点数</h4>
+                    <div class="flex items-center gap-4">
+                        <span class="text-sm font-bold text-slate-600 w-16">サイズ</span>
+                        <input type="range" id="modal-score-size-slider" min="0.5" max="3.0" step="0.1" value="1.0" class="flex-1 accent-slate-500 cursor-pointer">
+                        <span id="modal-score-size-val" class="text-sm font-bold text-slate-600 w-10 text-right">1.0x</span>
+                    </div>
+                    <div class="flex items-center gap-4">
+                        <span class="text-sm font-bold text-slate-600 w-16">フォント</span>
+                        <select id="modal-score-font-select" class="p-2 border border-slate-300 rounded bg-slate-50 font-bold text-slate-700 text-sm flex-1 focus:ring-1 focus:ring-blue-500 outline-none">
+                            <option value="sans-serif">ゴシック (標準)</option>
+                            <option value="serif">明朝体</option>
+                            <option value="monospace">等幅</option>
+                            <option value="cursive">手書き風</option>
+                        </select>
+                    </div>
+                </div>
+
+                <!-- 合計点設定 -->
+                <div class="space-y-3">
+                    <h4 class="font-bold text-slate-700 border-b pb-1 flex justify-between items-center">
+                        <span>合計点</span>
+                        <label class="flex items-center gap-2 cursor-pointer">
+                            <input type="checkbox" id="modal-show-total-score" class="w-4 h-4 accent-blue-600" checked>
+                            <span class="text-sm font-bold text-slate-700">出力する</span>
+                        </label>
+                    </h4>
+                    <p class="text-xs text-slate-500 mb-2">※ 位置は「個人ごと」採点画面の生徒画像上で、合計点をドラッグすることで全生徒一括で変更できます。</p>
+                    <div class="flex items-center gap-4">
+                        <span class="text-sm font-bold text-slate-600 w-16">サイズ</span>
+                        <input type="range" id="modal-total-size-slider" min="0.5" max="3.0" step="0.1" value="1.0" class="flex-1 accent-slate-500 cursor-pointer">
+                        <span id="modal-total-size-val" class="text-sm font-bold text-slate-600 w-10 text-right">1.0x</span>
+                    </div>
+                    <div class="flex items-center gap-4">
+                        <span class="text-sm font-bold text-slate-600 w-16">フォント</span>
+                        <select id="modal-total-font-select" class="p-2 border border-slate-300 rounded bg-slate-50 font-bold text-slate-700 text-sm flex-1 focus:ring-1 focus:ring-blue-500 outline-none">
+                            <option value="sans-serif">ゴシック (標準)</option>
+                            <option value="serif">明朝体</option>
+                            <option value="monospace">等幅</option>
+                            <option value="cursive">手書き風</option>
+                        </select>
+                    </div>
+                </div>
+            </div>
+            
+            <div class="p-4 border-t border-slate-200 bg-slate-50 flex justify-end shrink-0">
+                <button id="btn-display-settings-done" class="px-6 py-2 rounded-xl font-bold text-white bg-slate-800 hover:bg-slate-700 shadow-sm transition-colors whitespace-nowrap">閉じる</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- 傾き補正モーダル -->
+    <div id="rotation-modal" class="fixed inset-0 bg-slate-900/80 z-[200] hidden flex-col items-center justify-center p-4">
+        <div class="bg-white rounded-2xl shadow-xl w-full max-w-5xl max-h-[90vh] flex flex-col overflow-hidden animate-in fade-in zoom-in duration-200">
+            <div class="p-4 border-b border-slate-200 flex justify-between items-center bg-slate-50 shrink-0">
+                <h3 class="font-bold text-lg text-slate-800 flex items-center gap-2"><i class="fa-solid fa-arrows-up-down-left-right"></i> 画像の位置・傾き補正</h3>
+                <button id="btn-rotation-close" class="text-slate-400 hover:text-slate-600 transition-colors"><i class="fa-solid fa-xmark text-xl"></i></button>
+            </div>
+            
+            <div class="p-4 bg-white flex flex-col gap-3 border-b border-slate-200 shrink-0">
+                <!-- 角度 -->
+                <div class="flex items-center justify-center gap-4">
+                    <span class="text-sm font-bold text-slate-600 w-16 text-right">回転</span>
+                    <span class="text-xs text-slate-400 w-8 text-right">-15°</span>
+                    <input type="range" id="rotation-slider" min="-15" max="15" step="0.1" value="0" class="w-48 md:w-64 cursor-pointer accent-blue-600">
+                    <span class="text-xs text-slate-400 w-8 text-left">+15°</span>
+                    <input type="number" id="rotation-input" min="-15" max="15" step="0.1" value="0" class="w-16 p-1 border border-slate-300 rounded text-right font-bold focus:ring-2 focus:ring-blue-500 outline-none text-sm">
+                    <span class="text-sm font-bold text-slate-600 w-4">度</span>
+                </div>
+                <!-- 左右移動 -->
+                <div class="flex items-center justify-center gap-4">
+                    <span class="text-sm font-bold text-slate-600 w-16 text-right">左右移動</span>
+                    <span class="text-xs text-slate-400 w-8 text-right">-20%</span>
+                    <input type="range" id="offset-x-slider" min="-20" max="20" step="0.1" value="0" class="w-48 md:w-64 cursor-pointer accent-green-600">
+                    <span class="text-xs text-slate-400 w-8 text-left">+20%</span>
+                    <input type="number" id="offset-x-input" min="-20" max="20" step="0.1" value="0" class="w-16 p-1 border border-slate-300 rounded text-right font-bold focus:ring-2 focus:ring-green-500 outline-none text-sm">
+                    <span class="text-sm font-bold text-slate-600 w-4">%</span>
+                </div>
+                <!-- 上下移動 -->
+                <div class="flex items-center justify-center gap-4">
+                    <span class="text-sm font-bold text-slate-600 w-16 text-right">上下移動</span>
+                    <span class="text-xs text-slate-400 w-8 text-right">-20%</span>
+                    <input type="range" id="offset-y-slider" min="-20" max="20" step="0.1" value="0" class="w-48 md:w-64 cursor-pointer accent-purple-600">
+                    <span class="text-xs text-slate-400 w-8 text-left">+20%</span>
+                    <input type="number" id="offset-y-input" min="-20" max="20" step="0.1" value="0" class="w-16 p-1 border border-slate-300 rounded text-right font-bold focus:ring-2 focus:ring-purple-500 outline-none text-sm">
+                    <span class="text-sm font-bold text-slate-600 w-4">%</span>
+                </div>
+                <div class="flex justify-center mt-2">
+                    <button id="btn-transform-reset" class="px-6 py-1.5 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded-lg text-sm font-bold text-slate-700 transition-colors">
+                        全てリセット
+                    </button>
+                </div>
+            </div>
+            
+            <div class="flex-1 overflow-auto relative bg-slate-300 p-8 flex justify-center items-center">
+                <div class="absolute inset-0 pointer-events-none flex items-center justify-center overflow-hidden">
+                    <div class="rotation-grid"></div>
+                </div>
+                <div id="rotation-preview-wrapper" class="relative shadow-2xl transition-transform duration-75">
+                    <img id="rotation-preview-img" class="block max-w-none drag-none border border-slate-400" style="max-height: 40vh;" />
+                </div>
+            </div>
+            
+            <div class="p-4 border-t border-slate-200 bg-slate-50 flex flex-col md:flex-row justify-between items-center shrink-0 gap-4">
+                <div class="flex flex-col gap-2">
+                    <span class="text-sm text-slate-500"><i class="fa-solid fa-circle-info"></i> 青いグリッド線を基準にして、画像の位置と傾きを調整してください。</span>
+                    <label id="rotation-apply-all-wrapper" class="hidden flex items-center gap-2 bg-blue-50 px-3 py-2 rounded-lg border border-blue-200 cursor-pointer hover:bg-blue-100 transition-colors">
+                        <input type="checkbox" id="rotation-apply-all" class="w-4 h-4 accent-blue-600">
+                        <span class="font-bold text-blue-800 text-sm">全員の答案画像にこの補正を適用する</span>
+                    </label>
+                </div>
+                <div class="flex gap-3">
+                    <button id="btn-rotation-cancel" class="px-6 py-2 rounded-xl font-bold text-slate-600 bg-white border border-slate-300 hover:bg-slate-100 transition-colors">キャンセル</button>
+                    <button id="btn-rotation-apply" class="px-6 py-2 rounded-xl font-bold text-white bg-blue-600 hover:bg-blue-700 shadow-sm transition-colors whitespace-nowrap">この状態で適用</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Header -->
+    <header class="bg-white border-b border-slate-200 p-3 shadow-sm sticky top-0 z-50">
+        <div class="max-w-[1600px] mx-auto flex items-center justify-between">
+            <h1 class="text-xl font-black text-blue-700 tracking-tight flex items-center gap-2">
+                <i class="fa-solid fa-pen-nib"></i> デジタル採点システム
+            </h1>
+            <div class="flex items-center gap-4">
+                <button id="btn-import" class="text-xs font-bold text-slate-600 hover:text-blue-600 transition-colors flex items-center gap-1">
+                    <i class="fa-solid fa-folder-open"></i> データ読込
+                </button>
+                <input type="file" id="input-import-json" accept=".json" class="hidden" />
+                <button id="btn-export" class="text-xs font-bold text-slate-600 hover:text-blue-600 transition-colors flex items-center gap-1">
+                    <i class="fa-solid fa-save"></i> データ保存
+                </button>
+                <div class="w-px h-4 bg-slate-300"></div>
+                <button id="btn-reset" class="hidden text-xs text-slate-500 hover:text-red-500 transition-colors font-bold">
+                    リセット
+                </button>
+            </div>
+        </div>
+    </header>
+
+    <main class="p-2 md:p-4 max-w-[1600px] mx-auto flex flex-col min-h-[calc(100vh-70px)]">
+        <!-- Step Indicator -->
+        <div id="step-indicator" class="flex items-center justify-center w-full max-w-3xl mx-auto mb-6 shrink-0 mt-2"></div>
+
+        <!-- Scan Settings -->
+        <div class="max-w-3xl mx-auto mb-6 bg-white p-4 rounded-xl border border-slate-200 shadow-sm flex flex-col md:flex-row items-center justify-between gap-4 shrink-0 w-full">
+            <div class="flex items-center gap-4">
+                <div class="w-10 h-10 bg-blue-100 text-blue-600 rounded-full flex items-center justify-center text-lg">
+                    <i class="fa-solid fa-book-open"></i>
+                </div>
+                <div>
+                    <div class="font-bold text-slate-700 text-base">スキャン設定</div>
+                    <div class="text-xs text-slate-500">ファイルの読み込み・ページ結合の設定</div>
+                </div>
+            </div>
+            <select id="select-pages-per-student" class="p-2 border border-slate-300 rounded-lg bg-slate-50 font-bold text-slate-700 text-sm focus:ring-1 focus:ring-blue-500 outline-none w-full md:w-auto transition-opacity">
+                <option value="1">1ページ ＝ 1人分</option>
+                <option value="2-horizontal">見開き2ページ ＝ 1人分 (左右に結合)</option>
+                <option value="2-vertical">2ページ ＝ 1人分 (上下に結合)</option>
+            </select>
+        </div>
+
+        <!-- STEP 1: 模範解答アップロード -->
+        <div id="step-1" class="hidden max-w-2xl mx-auto mt-4 bg-white p-8 rounded-xl shadow-sm border border-slate-100 w-full shrink-0">
+            <h2 class="text-lg font-bold mb-6 text-center text-slate-700">1. 模範解答の読み込み</h2>
+            <div id="drop-template" class="border-2 border-dashed border-blue-300 rounded-lg p-10 text-center bg-blue-50 hover:bg-blue-100 transition-colors cursor-pointer relative group">
+                <input type="file" id="input-template" accept="image/jpeg, image/png, application/pdf" multiple class="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10" />
+                <i class="fa-solid fa-upload text-blue-500 text-5xl mb-4 group-hover:scale-110 transition-transform"></i>
+                <p class="text-blue-800 font-bold text-base">模範解答の画像を選択</p>
+                <p class="text-xs text-blue-600 mt-2">クリックまたはドラッグ＆ドロップでファイルを選択 (PDF/JPG/PNG)</p>
+            </div>
+        </div>
+
+        <!-- STEP 2: 枠付け -->
+        <div id="step-2" class="hidden flex-col md:flex-row gap-4 flex-1 w-full h-full min-h-[60vh]">
+            <div class="flex-1 bg-white border border-slate-200 rounded-lg overflow-hidden shadow-sm flex flex-col">
+                <div class="flex items-center gap-2 p-2 bg-slate-100 border-b border-slate-200 overflow-x-auto">
+                    <span class="text-xs font-bold text-slate-500 mr-2 whitespace-nowrap">ツール:</span>
+                    <button id="tool-outer" class="tool-btn px-2 py-1 rounded flex items-center gap-1 font-bold text-xs transition-colors whitespace-nowrap bg-blue-600 text-white shadow"><i class="fa-regular fa-square"></i> 外枠作成</button>
+                    <button id="tool-slice" class="tool-btn px-2 py-1 rounded flex items-center gap-1 font-bold text-xs transition-colors whitespace-nowrap bg-white text-slate-600 hover:bg-slate-200 border border-slate-300"><i class="fa-solid fa-pen-ruler"></i> 線引き分割</button>
+                    <button id="tool-select" class="tool-btn px-2 py-1 rounded flex items-center gap-1 font-bold text-xs transition-colors whitespace-nowrap bg-white text-slate-600 hover:bg-slate-200 border border-slate-300"><i class="fa-solid fa-arrow-pointer"></i> 選択</button>
+                    <button id="tool-eraser" class="tool-btn px-2 py-1 rounded flex items-center gap-1 font-bold text-xs transition-colors whitespace-nowrap bg-white text-slate-600 hover:bg-red-50 border border-slate-300"><i class="fa-solid fa-eraser"></i> 消す</button>
+                    
+                    <div class="w-px h-4 bg-slate-300 mx-1"></div>
+                    
+                    <button id="btn-rotate-template" class="px-2 py-1 rounded flex items-center gap-1 font-bold text-xs bg-white text-slate-600 border border-slate-300 hover:bg-slate-200 transition-colors whitespace-nowrap">
+                        <i class="fa-solid fa-arrows-up-down-left-right"></i> 位置・傾き補正
+                    </button>
+                    
+                    <button id="btn-undo" class="px-2 py-1 rounded flex items-center gap-1 font-bold text-xs bg-white text-slate-600 border border-slate-300 hover:bg-slate-200 disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap" disabled><i class="fa-solid fa-rotate-left"></i> Undo</button>
+                </div>
+                <div id="editor-container" class="flex-1 overflow-auto relative bg-slate-200">
+                    <div id="editor-wrapper" class="relative inline-block min-w-full cursor-crosshair">
+                        <img id="template-img" class="max-w-none w-full block drag-none pointer-events-none" />
+                        <div id="editor-overlay" class="absolute inset-0"></div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="w-full md:w-72 bg-white border border-slate-200 rounded-lg shadow-sm flex flex-col shrink-0">
+                <div class="p-3 border-b border-slate-200 space-y-3">
+                    <div class="flex items-center justify-between">
+                        <h3 class="font-bold text-slate-800 flex items-center gap-1.5 text-sm"><i class="fa-solid fa-gear"></i> 配点・番号設定</h3>
+                        <div>
+                            <span id="zone-count" class="text-xs font-bold text-blue-600 bg-blue-100 px-1.5 py-0.5 rounded ml-1">0問</span>
+                            <span id="zone-total-score" class="text-xs font-bold text-red-600 bg-red-100 px-1.5 py-0.5 rounded ml-1">満点: 0点</span>
+                        </div>
+                    </div>
+                    
+                    <button id="btn-auto-number" class="w-full flex items-center justify-center gap-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold py-1.5 rounded border border-slate-300 transition-colors text-xs disabled:opacity-50" disabled>
+                        <i class="fa-solid fa-list-ol"></i> 枠の位置から自動連番を振る
+                    </button>
+                </div>
+
+                <!-- 選択枠のインスペクタ -->
+                <div id="zone-inspector" class="flex-1 overflow-y-auto p-3 bg-slate-50 min-h-[200px]">
+                    <!-- JSで中身を生成 -->
+                </div>
+
+                <div class="p-3 border-t border-slate-200 bg-white shrink-0">
+                    <button id="btn-step-3" class="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-2 rounded disabled:opacity-50 disabled:cursor-not-allowed flex justify-center items-center gap-1.5 transition-colors text-sm" disabled>
+                        完了して次へ <i class="fa-solid fa-arrow-right"></i>
+                    </button>
+                </div>
+            </div>
+        </div>
+
+        <!-- STEP 3: 生徒答案アップロード -->
+        <div id="step-3" class="hidden max-w-2xl mx-auto mt-4 bg-white p-8 rounded-xl shadow-sm border border-slate-100 w-full shrink-0">
+            <h2 class="text-lg font-bold mb-6 text-center text-slate-700 flex flex-col items-center gap-1">
+                <span>3. 生徒答案の読み込み</span>
+                <span class="text-xs font-normal text-slate-500">採点する全員分の画像をまとめて選択してください</span>
+            </h2>
+            <div id="drop-students" class="border-2 border-dashed border-blue-300 rounded-lg p-10 text-center bg-blue-50 hover:bg-blue-100 transition-colors cursor-pointer relative group">
+                <input type="file" id="input-students" multiple accept="image/jpeg, image/png, application/pdf" class="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10" />
+                <i class="fa-solid fa-file-csv text-blue-500 text-5xl mb-4 group-hover:scale-110 transition-transform"></i>
+                <p class="text-blue-800 font-bold text-base">生徒の答案画像を選択 (複数可)</p>
+                <p class="text-xs text-blue-600 mt-2">クリックまたはドラッグ＆ドロップでファイルを選択 (PDF/JPG/PNG)</p>
+            </div>
+            
+            <div id="step-3-existing" class="hidden mt-6 text-center border-t border-slate-200 pt-6">
+                <p class="text-sm font-bold text-emerald-600 mb-3"><i class="fa-solid fa-check-circle"></i> 現在 <span id="existing-student-count">0</span> 名の生徒データが保持されています</p>
+                <button id="btn-skip-to-step-4" class="px-8 py-2.5 bg-slate-800 text-white font-bold rounded-xl hover:bg-slate-700 transition-colors shadow-sm">追加せずそのまま採点画面へ戻る <i class="fa-solid fa-arrow-right ml-1"></i></button>
+            </div>
+        </div>
+
+        <!-- STEP 4: 採点画面 -->
+        <div id="step-4" class="hidden flex-col flex-1 w-full h-full min-h-[70vh]">
+            
+            <!-- 採点画面ヘッダー（高密度版） -->
+            <div class="flex flex-wrap lg:flex-nowrap justify-between items-center bg-white p-2 shadow-sm mb-2 rounded-lg border border-slate-200 shrink-0 gap-2">
+                <div class="flex flex-wrap items-center gap-2">
+                    <div class="flex bg-slate-100 p-1 rounded border border-slate-200">
+                        <button id="btn-mode-question" class="px-3 py-1 text-xs font-bold rounded transition-colors bg-white shadow text-blue-700">串刺し</button>
+                        <button id="btn-mode-student" class="px-3 py-1 text-xs font-bold rounded transition-colors text-slate-500 hover:text-slate-800">個人ごと</button>
+                    </div>
+                    <select id="select-zone" class="p-1 border border-slate-300 rounded bg-slate-50 font-bold text-slate-700 text-xs focus:ring-1 focus:ring-blue-500 outline-none max-w-[150px]"></select>
+                    <select id="select-student" class="p-1 border border-slate-300 rounded bg-slate-50 font-bold text-slate-700 text-xs focus:ring-1 focus:ring-blue-500 outline-none max-w-[150px]"></select>
+                    
+                    <button id="btn-rotate-student" class="px-2 py-1 rounded font-bold text-xs flex items-center gap-1 transition-colors bg-white border border-slate-300 text-slate-600 hover:bg-slate-200 shadow-sm">
+                        <i class="fa-solid fa-arrows-up-down-left-right"></i> 位置・傾き
+                    </button>
+                </div>
+                
+                <div class="flex items-center gap-2">
+                    <!-- Grid Zoom Slider -->
+                    <div id="grid-zoom-container" class="hidden flex items-center gap-2 bg-slate-100 px-2 py-1 rounded border border-slate-200">
+                        <i class="fa-solid fa-image text-slate-400 text-[10px]"></i>
+                        <input type="range" id="grid-zoom-slider" min="100" max="400" step="10" value="160" class="w-20 md:w-32 accent-slate-500 cursor-pointer">
+                        <i class="fa-solid fa-image text-slate-400 text-sm"></i>
+                    </div>
+
+                    <!-- 表示設定ボタン -->
+                    <button id="btn-open-display-settings" class="px-2 py-1 rounded font-bold text-xs flex items-center gap-1 transition-colors bg-white border border-slate-300 text-slate-600 hover:bg-slate-200 shadow-sm">
+                        <i class="fa-solid fa-palette"></i> 表示設定
+                    </button>
+
+                    <div id="stamp-controls-container" class="flex gap-1 bg-slate-100 p-1 rounded border border-slate-200">
+                        <button id="btn-stamp-circle" class="px-2 py-1 rounded font-bold text-xs flex items-center gap-1 transition-colors text-slate-600 hover:bg-slate-200">〇 スタンプ</button>
+                        <button id="btn-stamp-cross" class="px-2 py-1 rounded font-bold text-xs flex items-center gap-1 transition-colors text-slate-600 hover:bg-slate-200">× スタンプ</button>
+                    </div>
+
+                    <span id="total-score-display" class="bg-blue-100 text-blue-800 font-black px-2 py-1 rounded text-xs shadow-inner whitespace-nowrap">
+                        合計: 0 点
+                    </span>
+                </div>
+            </div>
+
+            <!-- メイン描画エリア -->
+            <div class="flex-1 w-full overflow-hidden flex flex-col relative h-full">
+                
+                <!-- 【モードA】個人ごとモードコンテナ (従来型) -->
+                <div id="scoring-student-mode-container" class="flex-1 flex gap-4 w-full h-full overflow-hidden">
+                    <!-- 左：模範解答 -->
+                    <div id="left-container" class="flex-1 bg-slate-200 border border-slate-300 rounded-lg overflow-auto relative shadow-inner h-full">
+                        <div class="sticky top-0 left-0 bg-black/60 text-white text-xs px-2 py-1 rounded-br z-30 font-bold inline-block">模範解答</div>
+                        <div class="relative inline-block min-w-full">
+                            <img id="scoring-template-img" class="w-full block drag-none" />
+                            <div id="scoring-template-overlay" class="absolute inset-0 pointer-events-none"></div>
+                        </div>
+                    </div>
+
+                    <!-- 右：生徒答案 -->
+                    <div id="right-container" class="flex-1 bg-slate-200 border border-slate-300 rounded-lg overflow-auto relative shadow-inner h-full">
+                        <div id="student-name-label" class="sticky top-0 left-0 bg-blue-600 text-white text-xs px-2 py-1 rounded-br z-30 font-bold inline-block shadow">生徒答案</div>
+                        <div class="relative inline-block min-w-full">
+                            <img id="scoring-student-img" class="w-full block drag-none" />
+                            <div id="scoring-student-overlay" class="absolute inset-0 pointer-events-none"></div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 【モードB】串刺しモードコンテナ (グリッド型) -->
+                <div id="scoring-question-mode-container" class="hidden flex-1 flex-col w-full h-full overflow-hidden">
+                    <!-- 生徒全員の切り抜きグリッドエリア -->
+                    <div id="question-mode-grid-wrapper" class="flex-1 overflow-auto bg-slate-200 border border-slate-300 p-2 rounded-lg shadow-inner relative h-full">
+                         <div class="text-[10px] text-slate-500 font-bold mb-1 flex flex-wrap justify-between items-center gap-2">
+                             <span>※ 模範解答や生徒画像をドラッグすると、表示位置が連動して移動します。</span>
+                             <div class="flex gap-2">
+                                 <button id="btn-qmode-bulk-full" class="px-2 py-1 bg-red-50 hover:bg-red-100 text-red-600 border border-red-200 rounded shadow-sm transition-colors flex items-center gap-1">
+                                     <div class="w-2.5 h-2.5 rounded-full border-[1.5px] border-red-600 flex items-center justify-center"></div> 全生徒に満点(〇)
+                                 </button>
+                                 <button id="btn-qmode-bulk-zero" class="px-2 py-1 bg-blue-50 hover:bg-blue-100 text-blue-600 border border-blue-200 rounded shadow-sm transition-colors flex items-center gap-1">
+                                     <i class="fa-solid fa-xmark text-sm"></i> 全生徒に0点(×)
+                                 </button>
+                             </div>
+                         </div>
+                         
+                         <!-- ここにカードが並ぶ -->
+                         <div id="question-mode-students-grid" class="grid gap-1.5 pb-12">
+                             <!-- Cards generated via JS -->
+                         </div>
+                    </div>
+                </div>
+
+            </div>
+
+            <!-- フッター：採点コンソール -->
+            <div class="mt-2 bg-white p-3 rounded-lg shadow-sm border border-slate-200 flex flex-col md:flex-row items-center justify-between gap-3 shrink-0">
+                <div class="flex items-center gap-3 min-w-[200px]">
+                    <button id="btn-prev-action" class="p-1.5 hover:bg-slate-100 rounded disabled:opacity-30 transition-opacity"><i class="fa-solid fa-arrow-left text-lg"></i></button>
+                    
+                    <!-- ナビゲーション情報 -->
+                    <div id="nav-display-area" class="text-center flex-1">
+                        <!-- 個人ごとモード用 -->
+                        <div id="nav-student-mode-info">
+                            <div class="text-xs font-bold text-slate-500">現在の問題</div>
+                            <div id="nav-display-main" class="text-base font-black text-slate-800 truncate max-w-[150px] mx-auto">問 1</div>
+                            <div id="nav-label-sub" class="text-[10px] font-bold text-blue-600 bg-blue-50 inline-block px-1.5 py-0.5 rounded mt-0.5">生徒: 名前</div>
+                        </div>
+                        <!-- 串刺しモード用 -->
+                        <div id="nav-question-mode-info" class="hidden">
+                            <div class="flex items-center justify-center gap-3">
+                                <div>
+                                    <div class="text-xs font-bold text-slate-500">現在の問題</div>
+                                    <div id="nav-display-question-number" class="text-base font-black text-slate-800">問 1</div>
+                                    <div id="nav-display-question-score" class="text-[10px] font-bold text-red-600 bg-red-50 inline-block px-1.5 py-0.5 rounded mt-0.5">配点: 10点</div>
+                                </div>
+                                <div class="w-px h-8 bg-slate-300"></div>
+                                <div class="flex flex-col items-center">
+                                    <div class="text-[10px] font-bold text-slate-500 mb-0.5">ページ</div>
+                                    <div class="flex items-center gap-1">
+                                        <button id="btn-qmode-prev-page" class="px-1.5 py-0.5 bg-slate-100 border border-slate-300 rounded hover:bg-slate-200 text-xs disabled:opacity-30"><i class="fa-solid fa-chevron-left"></i></button>
+                                        <span id="qmode-page-info" class="text-xs font-bold text-slate-700 w-12 text-center">1 / 2</span>
+                                        <button id="btn-qmode-next-page" class="px-1.5 py-0.5 bg-slate-100 border border-slate-300 rounded hover:bg-slate-200 text-xs disabled:opacity-30"><i class="fa-solid fa-chevron-right"></i></button>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <button id="btn-next-action" class="p-1.5 hover:bg-slate-100 rounded text-blue-600 transition-opacity"><i class="fa-solid fa-arrow-right text-lg"></i></button>
+                </div>
+                
+                <!-- 採点ボタン (個人ごとモード時のみ表示) -->
+                <div id="footer-scoring-controls" class="flex flex-wrap justify-center gap-2">
+                    <button id="btn-score-full" class="flex items-center gap-1.5 px-6 py-2 bg-red-50 text-red-600 border border-red-200 rounded-lg font-black text-sm hover:bg-red-100 transition-all shadow-sm">
+                        <div class="w-4 h-4 rounded-full border-2 border-red-600 flex items-center justify-center"></div> 
+                        満点 (<span id="full-score-val">0</span>)
+                    </button>
+                    
+                    <button id="btn-score-zero" class="flex items-center gap-1.5 px-6 py-2 bg-blue-50 text-blue-600 border border-blue-200 rounded-lg font-black text-sm hover:bg-blue-100 transition-all shadow-sm">
+                        <i class="fa-solid fa-xmark text-lg"></i> 0点
+                    </button>
+
+                    <div class="flex items-center gap-1.5 bg-slate-50 p-1 border border-slate-200 rounded-lg">
+                        <input type="number" id="input-custom-score" min="0" placeholder="点" class="p-1.5 w-16 rounded border border-slate-300 text-center font-bold text-sm focus:ring-1 focus:ring-blue-500 outline-none hide-arrows" />
+                        <button id="btn-score-custom" class="px-3 py-1.5 bg-slate-800 text-white rounded font-bold hover:bg-slate-700 transition-colors text-sm">適用</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- STEP 5: 結果出力 -->
+        <div id="step-5" class="hidden max-w-4xl mx-auto mt-4 w-full shrink-0">
+            <div class="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden mb-6">
+                <div class="p-4 border-b border-slate-200 bg-slate-50 flex justify-between items-center">
+                    <h2 class="text-lg font-black text-slate-800">採点結果一覧</h2>
+                    <span id="result-total-students" class="bg-blue-100 text-blue-800 px-2 py-1 rounded text-xs font-bold">全 0 名</span>
+                </div>
+                <div class="overflow-x-auto max-h-[50vh]">
+                    <table class="w-full text-left border-collapse" id="result-table">
+                        <!-- Table content will be generated here -->
+                    </table>
+                </div>
+            </div>
+
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <button id="btn-export-csv" class="flex flex-col items-center justify-center gap-2 p-6 bg-green-50 hover:bg-green-100 border border-green-200 rounded-xl transition-all group">
+                    <div class="w-12 h-12 bg-green-200 text-green-700 rounded-full flex items-center justify-center group-hover:scale-110 transition-transform">
+                        <i class="fa-solid fa-file-csv text-2xl"></i>
+                    </div>
+                    <div class="text-center">
+                        <div class="text-base font-bold text-green-800">CSVでダウンロード</div>
+                        <div class="text-xs text-green-600 mt-1">Excel等で集計するためのデータ</div>
+                    </div>
+                </button>
+
+                <button id="btn-export-pdf" class="flex flex-col items-center justify-center gap-2 p-6 bg-red-50 hover:bg-red-100 border border-red-200 rounded-xl transition-all group">
+                    <div id="pdf-icon-wrapper" class="w-12 h-12 bg-red-200 text-red-700 rounded-full flex items-center justify-center group-hover:scale-110 transition-transform">
+                        <i class="fa-solid fa-download text-2xl" id="pdf-icon"></i>
+                    </div>
+                    <div class="text-center">
+                        <div id="pdf-btn-text" class="text-base font-bold text-red-800">採点済みPDFをダウンロード</div>
+                        <div class="text-xs text-red-600 mt-1">〇×や点数が書き込まれた答案画像</div>
+                    </div>
+                </button>
+            </div>
+            
+            <div class="mt-6 text-center">
+                <button id="btn-back-to-step4" class="text-slate-500 hover:text-blue-600 font-bold underline text-sm">採点画面に戻る</button>
+            </div>
+        </div>
+    </main>
+
+    <script>
+        // --- State ---
+        const Q_PAGE_SIZE = 99; // 串刺しモードの1ページあたりの生徒表示数（模範解答+99で計100枠）
+        
+        const state = {
+            step: 1,
+            maxStepReached: 1,
+            pagesPerStudent: 1,
+            combineDirection: 'vertical',
+            templateImage: null,
+            templatePans: {}, // { zoneId: {x: %, y: %} } 模範解答のパン状態
+            studentPans: {},  // { zoneId: {x: %, y: %} } 全生徒共有のパン状態
+            zones: [],
+            students: [],
+            currentStudentIndex: 0,
+            currentZoneIndex: 0,
+            qModePage: 0, // 串刺しモード用の現在のページ (0-indexed)
+            gridColWidth: 160,
+            stampSizeScale: 1.0,
+            scoreSizeScale: 1.0,
+            scoreFontFamily: 'sans-serif',
+            totalScoreSizeScale: 1.0,           // 追加: 合計点のサイズ
+            totalScoreFontFamily: 'sans-serif', // 追加: 合計点のフォント
+            showTotalScore: true,               // 追加: 合計点を表示するかどうか
+            totalScorePos: { x: 0.85, y: 0.05 },// 追加: 合計点の位置(0~1)
+            scoringMode: 'question',
+            stampMode: null,
+            tool: 'outer',
+            history: [],
+            selectedZoneIds: [],
+            isDragging: false,
+            startPos: { x: 0, y: 0 },
+            currentPos: { x: 0, y: 0 },
+            hoverPos: { x: 0, y: 0 },
+            hoveredZone: null
+        };
+
+        // --- PDF.js Configuration ---
+        if (window.pdfjsLib) {
+            pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+        }
+
+        // --- Utility Functions ---
+        const $ = id => document.getElementById(id);
+        const setHidden = (id, hidden) => { if(hidden) $(id).classList.add('hidden'); else $(id).classList.remove('hidden'); };
+
+        const showProcessing = (show, text = 'ファイルを処理中...') => {
+            $('processing-text').innerText = text;
+            setHidden('processing-overlay', !show);
+        };
+
+        const generateId = () => Math.random().toString(36).substr(2, 9);
+
+        // 画像の読み込みヘルパー
+        const loadImage = (src) => {
+            return new Promise((resolve, reject) => {
+                const img = new Image();
+                img.onload = () => resolve(img);
+                img.onerror = reject;
+                img.src = src;
+            });
+        };
+
+        // ページ結合処理 (見開き・上下)
+        const combinePages = async (dataUrls, pagesPerStudent, direction = 'horizontal') => {
+            if (pagesPerStudent === 1 || dataUrls.length === 0) return dataUrls;
+
+            const combinedUrls = [];
+            for (let i = 0; i < dataUrls.length; i += pagesPerStudent) {
+                const url1 = dataUrls[i];
+                const url2 = dataUrls[i + 1];
+
+                const img1 = await loadImage(url1);
+                const img2 = url2 ? await loadImage(url2) : null;
+
+                const canvas = document.createElement('canvas');
+                const ctx = canvas.getContext('2d');
+
+                const width1 = img1.width;
+                const height1 = img1.height;
+                const width2 = img2 ? img2.width : 0;
+                const height2 = img2 ? img2.height : 0;
+
+                if (direction === 'horizontal') {
+                    canvas.width = width1 + width2;
+                    canvas.height = Math.max(height1, height2);
+                } else {
+                    canvas.width = Math.max(width1, width2);
+                    canvas.height = height1 + height2;
+                }
+
+                ctx.fillStyle = 'white';
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+                ctx.drawImage(img1, 0, 0);
+                if (img2) {
+                    if (direction === 'horizontal') {
+                        ctx.drawImage(img2, width1, 0);
+                    } else {
+                        ctx.drawImage(img2, 0, height1);
+                    }
+                }
+
+                // 画質を限界まで高めるため、0.8 から 0.95 に変更
+                combinedUrls.push(canvas.toDataURL('image/jpeg', 0.95));
+            }
+            return combinedUrls;
+        };
+
+        async function fileToDataUrls(file) {
+            if (file.type === 'application/pdf') {
+                const arrayBuffer = await file.arrayBuffer();
+                const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
+                const dataUrls = [];
+
+                for (let pageNum = 1; pageNum <= pdf.numPages; pageNum++) {
+                    const page = await pdf.getPage(pageNum);
+                    // 解像度をさらに高くするため、scale を 2.0 から 3.0 に引き上げ
+                    const viewport = page.getViewport({ scale: 3.0 });
+                    const canvas = document.createElement('canvas');
+                    const ctx = canvas.getContext('2d');
+                    canvas.width = viewport.width;
+                    canvas.height = viewport.height;
+                    
+                    ctx.fillStyle = 'white';
+                    ctx.fillRect(0, 0, canvas.width, canvas.height);
+                    
+                    await page.render({ canvasContext: ctx, viewport: viewport }).promise;
+                    // 画質を限界まで高めるため、0.8 から 0.95 に変更
+                    dataUrls.push(canvas.toDataURL('image/jpeg', 0.95));
+                }
+                return dataUrls;
+            } else {
+                return new Promise((resolve) => {
+                    const reader = new FileReader();
+                    reader.onload = (e) => resolve([e.target.result]);
+                    reader.readAsDataURL(file);
+                });
+            }
+        }
+
+        const applyTransformToImage = (imgElement, angleDegree, offsetXPercent, offsetYPercent) => {
+            return new Promise((resolve, reject) => {
+                try {
+                    const rad = angleDegree * Math.PI / 180;
+                    const sin = Math.abs(Math.sin(rad));
+                    const cos = Math.abs(Math.cos(rad));
+                    
+                    const srcW = imgElement.naturalWidth;
+                    const srcH = imgElement.naturalHeight;
+                    
+                    if (!srcW || !srcH) {
+                        throw new Error('Image not loaded correctly');
+                    }
+                    
+                    let newWidth = Math.round(srcW * cos + srcH * sin);
+                    let newHeight = Math.round(srcW * sin + srcH * cos);
+                    
+                    // ブラウザのCanvas制限回避
+                    let scale = 1;
+                    const maxArea = 16777216; // 4096 * 4096
+                    if (newWidth * newHeight > maxArea) {
+                        scale = Math.sqrt(maxArea / (newWidth * newHeight));
+                        newWidth = Math.round(newWidth * scale);
+                        newHeight = Math.round(newHeight * scale);
+                    }
+                    
+                    const canvas = document.createElement('canvas');
+                    canvas.width = newWidth;
+                    canvas.height = newHeight;
+                    const ctx = canvas.getContext('2d');
+                    
+                    ctx.fillStyle = 'white';
+                    ctx.fillRect(0, 0, canvas.width, canvas.height);
+                    
+                    // オフセット計算（幅・高さに対する割合）
+                    const dx = newWidth * (offsetXPercent / 100);
+                    const dy = newHeight * (offsetYPercent / 100);
+                    
+                    ctx.translate(newWidth / 2 + dx, newHeight / 2 + dy);
+                    ctx.rotate(rad);
+                    if (scale !== 1) ctx.scale(scale, scale);
+                    ctx.drawImage(imgElement, -srcW / 2, -srcH / 2);
+                    
+                    // 画質を限界まで高めるため、0.8 から 0.95 に変更
+                    resolve(canvas.toDataURL('image/jpeg', 0.95));
+                } catch (e) {
+                    reject(e);
+                }
+            });
+        };
+
+        const renderStepIndicator = () => {
+            const steps = ["模範解答", "枠付け・配点", "生徒答案", "採点", "結果出力"];
+            const container = $('step-indicator');
+            container.innerHTML = '';
+            
+            steps.forEach((stepName, index) => {
+                const stepNum = index + 1;
+                const isActive = stepNum === state.step;
+                const isUnlocked = stepNum <= state.maxStepReached;
+                
+                const stepWrapper = document.createElement('div');
+                stepWrapper.className = `flex flex-col items-center ${isActive ? 'text-blue-600' : (isUnlocked ? 'text-blue-400 cursor-pointer hover:text-blue-700 transition-colors' : 'text-gray-400')}`;
+                
+                // 到達済みのステップならクリックで戻れるようにする
+                if (isUnlocked) {
+                    stepWrapper.addEventListener('click', () => {
+                        state.step = stepNum;
+                        updateView();
+                    });
+                }
+                
+                const circle = document.createElement('div');
+                circle.className = `w-6 h-6 sm:w-8 sm:h-8 rounded-full flex items-center justify-center text-xs sm:text-sm font-bold mb-1 transition-colors ${isActive ? 'bg-blue-600 text-white shadow-md' : (isUnlocked ? 'bg-blue-100 text-blue-600 hover:bg-blue-200' : 'bg-gray-200 text-gray-400')}`;
+                circle.innerHTML = (isUnlocked && !isActive && stepNum < state.step) ? '<i class="fa-solid fa-check"></i>' : stepNum;
+                
+                const label = document.createElement('span');
+                label.className = "text-[10px] sm:text-xs font-medium";
+                label.innerText = stepName;
+                
+                stepWrapper.appendChild(circle);
+                stepWrapper.appendChild(label);
+                container.appendChild(stepWrapper);
+
+                if (index < steps.length - 1) {
+                    const line = document.createElement('div');
+                    line.className = `flex-1 h-0.5 sm:h-1 mx-1 sm:mx-2 rounded mt-[-16px] sm:mt-[-20px] ${isUnlocked ? 'bg-blue-200' : 'bg-gray-200'}`;
+                    if (stepNum < state.step) line.classList.replace('bg-blue-200', 'bg-blue-600');
+                    container.appendChild(line);
+                }
+            });
+        };
+
+        const updateView = () => {
+            for (let i = 1; i <= 5; i++) setHidden(`step-${i}`, state.step !== i);
+            renderStepIndicator();
+            
+            $('btn-reset').className = state.step === 1 ? 'hidden text-xs text-slate-500 hover:text-red-500 transition-colors font-bold' : 'text-xs text-slate-500 hover:text-red-500 transition-colors font-bold';
+            
+            const selPages = $('select-pages-per-student');
+            selPages.disabled = state.step > 1;
+            selPages.className = state.step > 1 
+                ? 'p-2 border-2 border-slate-300 rounded-lg bg-slate-100 font-bold text-slate-400 text-sm w-full md:w-auto opacity-70 cursor-not-allowed'
+                : 'p-2 border-2 border-slate-300 rounded-lg bg-slate-50 font-bold text-slate-700 text-sm focus:ring-1 focus:ring-blue-500 outline-none w-full md:w-auto transition-opacity';
+
+            if (state.step === 2) {
+                $('template-img').src = state.templateImage;
+                renderEditor();
+            } else if (state.step === 3) {
+                if (state.students.length > 0) {
+                    $('existing-student-count').innerText = state.students.length;
+                    setHidden('step-3-existing', false);
+                } else {
+                    setHidden('step-3-existing', true);
+                }
+            } else if (state.step === 4) {
+                renderScoringView();
+            } else if (state.step === 5) {
+                renderResultTable();
+            }
+        };
+
+        const resetApp = () => {
+            if(confirm('最初からやり直しますか？データは失われます。')) {
+                state.step = 1;
+                state.maxStepReached = 1;
+                state.templateImage = null;
+                state.templatePans = {};
+                state.studentPans = {};
+                state.zones = [];
+                state.students = [];
+                state.history = [];
+                state.tool = 'outer';
+                state.selectedZoneIds = [];
+                updateView();
+            }
+        };
+
+        // --- Save / Load Data ---
+        $('btn-export').addEventListener('click', () => {
+            showProcessing(true, 'データを保存しています...');
+            setTimeout(() => {
+                try {
+                    const exportData = {
+                        step: state.step,
+                        maxStepReached: state.maxStepReached,
+                        pagesPerStudent: state.pagesPerStudent,
+                        combineDirection: state.combineDirection,
+                        templateImage: state.templateImage,
+                        templatePans: state.templatePans,
+                        studentPans: state.studentPans,
+                        zones: state.zones,
+                        students: state.students,
+                        currentStudentIndex: state.currentStudentIndex,
+                        currentZoneIndex: state.currentZoneIndex,
+                        scoringMode: state.scoringMode,
+                        gridColWidth: state.gridColWidth,
+                        stampSizeScale: state.stampSizeScale,
+                        scoreSizeScale: state.scoreSizeScale,
+                        scoreFontFamily: state.scoreFontFamily,
+                        totalScoreSizeScale: state.totalScoreSizeScale,
+                        totalScoreFontFamily: state.totalScoreFontFamily,
+                        showTotalScore: state.showTotalScore,
+                        totalScorePos: state.totalScorePos
+                    };
+                    const jsonString = JSON.stringify(exportData);
+                    const blob = new Blob([jsonString], { type: "application/json" });
+                    const url = URL.createObjectURL(blob);
+                    
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = `digital_scoring_data_${new Date().getTime()}.json`;
+                    document.body.appendChild(a);
+                    a.click();
+                    document.body.removeChild(a);
+                    URL.revokeObjectURL(url);
+                } catch (e) {
+                    console.error(e);
+                    alert('データの保存に失敗しました。');
+                }
+                showProcessing(false);
+            }, 100);
+        });
+
+        $('btn-import').addEventListener('click', () => {
+            if (state.step > 1 && !confirm('現在のデータは上書きされます。よろしいですか？')) return;
+            $('input-import-json').click();
+        });
+
+        $('input-import-json').addEventListener('change', (e) => {
+            const file = e.target.files[0];
+            if (!file) return;
+            
+            showProcessing(true, 'データを読み込んでいます...');
+            const reader = new FileReader();
+            reader.onload = (event) => {
+                try {
+                    const importedData = JSON.parse(event.target.result);
+                    state.step = importedData.step || 1;
+                    state.maxStepReached = importedData.maxStepReached || state.step;
+                    state.pagesPerStudent = importedData.pagesPerStudent || 1;
+                    state.combineDirection = importedData.combineDirection || 'vertical';
+                    state.templateImage = importedData.templateImage || null;
+                    state.templatePans = importedData.templatePans || {};
+                    state.studentPans = importedData.studentPans || {};
+                    state.zones = importedData.zones || [];
+                    state.students = importedData.students || [];
+                    state.currentStudentIndex = importedData.currentStudentIndex || 0;
+                    state.currentZoneIndex = importedData.currentZoneIndex || 0;
+                    state.scoringMode = importedData.scoringMode || 'question';
+                    state.gridColWidth = importedData.gridColWidth || 160;
+                    $('grid-zoom-slider').value = state.gridColWidth;
+                    
+                    state.stampSizeScale = importedData.stampSizeScale || 1.0;
+                    state.scoreSizeScale = importedData.scoreSizeScale || 1.0;
+                    state.scoreFontFamily = importedData.scoreFontFamily || 'sans-serif';
+                    state.totalScoreSizeScale = importedData.totalScoreSizeScale || 1.0;
+                    state.totalScoreFontFamily = importedData.totalScoreFontFamily || 'sans-serif';
+                    state.showTotalScore = importedData.showTotalScore ?? true;
+                    if (importedData.totalScorePos) state.totalScorePos = importedData.totalScorePos;
+                    
+                    state.history = [];
+                    state.selectedZoneIds = [];
+                    state.tool = 'outer';
+                    state.stampMode = null;
+                    state.qModePage = 0;
+                    
+                    if (state.step > 1 && state.templateImage) {
+                        $('select-pages-per-student').value = state.pagesPerStudent === 2 ? `2-${state.combineDirection}` : '1';
+                    }
+                    
+                    updateView();
+                } catch (err) {
+                    console.error(err);
+                    alert('データの読み込みに失敗しました。');
+                }
+                showProcessing(false);
+                e.target.value = '';
+            };
+            reader.readAsText(file);
+        });
+
+        // --- Settings Event ---
+        $('select-pages-per-student').addEventListener('change', (e) => {
+            const val = e.target.value;
+            if (val === '1') {
+                state.pagesPerStudent = 1;
+            } else if (val === '2-horizontal') {
+                state.pagesPerStudent = 2;
+                state.combineDirection = 'horizontal';
+            } else if (val === '2-vertical') {
+                state.pagesPerStudent = 2;
+                state.combineDirection = 'vertical';
+            }
+        });
+
+        // --- Step 1 & 3: File Upload ---
+        $('input-template').addEventListener('change', async (e) => {
+            const files = e.target.files;
+            if(files.length === 0) return;
+            showProcessing(true);
+            try {
+                let allRawUrls = [];
+                const fileArray = Array.from(files).sort((a, b) => a.name.localeCompare(b.name));
+                for(const file of fileArray) {
+                    const rawUrls = await fileToDataUrls(file);
+                    allRawUrls = allRawUrls.concat(rawUrls);
+                }
+                const combinedUrls = await combinePages(allRawUrls, state.pagesPerStudent, state.combineDirection);
+                state.templateImage = combinedUrls[0];
+                state.step = 2;
+                state.maxStepReached = Math.max(state.maxStepReached, 2);
+                updateView();
+            } catch (err) {
+                alert('読み込みに失敗しました');
+                console.error(err);
+            }
+            showProcessing(false);
+        });
+
+        $('input-students').addEventListener('change', async (e) => {
+            const files = Array.from(e.target.files);
+            if(files.length === 0) return;
+            showProcessing(true);
+            try {
+                files.sort((a, b) => a.name.localeCompare(b.name));
+
+                let allRawUrls = [];
+                let fileNames = [];
+                for (const file of files) {
+                    const rawUrls = await fileToDataUrls(file);
+                    allRawUrls = allRawUrls.concat(rawUrls);
+                    for(let i = 0; i < rawUrls.length; i++) fileNames.push(file.name);
+                }
+                
+                const combinedUrls = await combinePages(allRawUrls, state.pagesPerStudent, state.combineDirection);
+                const newStudents = combinedUrls.map((dataUrl, index) => {
+                    const rawIndex = index * state.pagesPerStudent;
+                    const baseName = fileNames[rawIndex].replace(/\.[^/.]+$/, "");
+                    const displayName = state.pagesPerStudent === 2 
+                        ? `生徒${state.students.length + index + 1} (${baseName}等)` 
+                        : `${baseName}_p${rawIndex + 1}`;
+                        
+                    return {
+                        id: generateId(),
+                        name: displayName,
+                        imageUrl: dataUrl,
+                        stamps: [],
+                        marks: [],
+                        totalScore: 0
+                    };
+                });
+
+                state.students = [...state.students, ...newStudents];
+                state.step = 4;
+                state.maxStepReached = Math.max(state.maxStepReached, 4);
+                state.currentStudentIndex = 0;
+                state.currentZoneIndex = 0;
+                updateView();
+            } catch(err) {
+                alert('読み込みに失敗しました');
+                console.error(err);
+            }
+            showProcessing(false);
+        });
+
+        // --- 画像の位置・傾き補正 (Transform Modal) ---
+        let currentRotationTarget = null;
+        let currentRotationDataUrl = null;
+
+        const syncInputs = (idBase) => {
+            $(`${idBase}-slider`).addEventListener('input', (e) => {
+                $(`${idBase}-input`).value = e.target.value;
+                updateTransformPreviewFromInputs();
+            });
+            $(`${idBase}-input`).addEventListener('input', (e) => {
+                $(`${idBase}-slider`).value = e.target.value;
+                updateTransformPreviewFromInputs();
+            });
+        };
+
+        syncInputs('rotation');
+        syncInputs('offset-x');
+        syncInputs('offset-y');
+
+        const updateTransformPreviewFromInputs = () => {
+            const angle = parseFloat($('rotation-slider').value) || 0;
+            const x = parseFloat($('offset-x-slider').value) || 0;
+            const y = parseFloat($('offset-y-slider').value) || 0;
+            updateTransformPreview(angle, x, y);
+        };
+
+        const updateTransformPreview = (angle, x, y) => {
+            $('rotation-preview-wrapper').style.transform = `translate(${x}%, ${y}%) rotate(${angle}deg)`;
+        };
+
+        $('btn-transform-reset').addEventListener('click', () => {
+            ['rotation', 'offset-x', 'offset-y'].forEach(idBase => {
+                $(`${idBase}-slider`).value = 0;
+                $(`${idBase}-input`).value = 0;
+            });
+            updateTransformPreviewFromInputs();
+        });
+
+        const openRotationModal = (target, dataUrl) => {
+            currentRotationTarget = target;
+            currentRotationDataUrl = dataUrl;
+            
+            ['rotation', 'offset-x', 'offset-y'].forEach(idBase => {
+                $(`${idBase}-slider`).value = 0;
+                $(`${idBase}-input`).value = 0;
+            });
+            updateTransformPreviewFromInputs();
+            
+            $('rotation-preview-img').src = dataUrl;
+            
+            if (typeof target === 'number') {
+                setHidden('rotation-apply-all-wrapper', false);
+                $('rotation-apply-all').checked = false;
+            } else {
+                setHidden('rotation-apply-all-wrapper', true);
+            }
+            
+            setHidden('rotation-modal', false);
+        };
+
+        const closeRotationModal = () => {
+            setHidden('rotation-modal', true);
+            currentRotationTarget = null;
+            currentRotationDataUrl = null;
+        };
+
+        $('btn-rotation-close').addEventListener('click', closeRotationModal);
+        $('btn-rotation-cancel').addEventListener('click', closeRotationModal);
+
+        $('btn-rotation-apply').addEventListener('click', () => {
+            const angle = parseFloat($('rotation-slider').value) || 0;
+            const offsetX = parseFloat($('offset-x-slider').value) || 0;
+            const offsetY = parseFloat($('offset-y-slider').value) || 0;
+            
+            if (angle === 0 && offsetX === 0 && offsetY === 0) {
+                closeRotationModal();
+                return;
+            }
+            
+            const applyToAll = typeof currentRotationTarget === 'number' && $('rotation-apply-all').checked;
+            showProcessing(true, applyToAll ? '全員分の画像の位置・傾きを補正しています...' : '画像の位置・傾きを補正しています...');
+            
+            const imgElement = $('rotation-preview-img');
+            
+            setTimeout(async () => {
+                try {
+                    const newDataUrl = await applyTransformToImage(imgElement, angle, offsetX, offsetY);
+                    
+                    if (currentRotationTarget === 'template') {
+                        state.templateImage = newDataUrl;
+                    } else if (typeof currentRotationTarget === 'number') {
+                        if (applyToAll) {
+                            for (let i = 0; i < state.students.length; i++) {
+                                $('processing-text').innerText = `全員分の画像の位置・傾きを補正しています... (${i+1}/${state.students.length})`;
+                                const tempImg = new Image();
+                                tempImg.src = state.students[i].imageUrl;
+                                await new Promise(r => tempImg.onload = r);
+                                state.students[i].imageUrl = await applyTransformToImage(tempImg, angle, offsetX, offsetY);
+                            }
+                        } else {
+                            state.students[currentRotationTarget].imageUrl = newDataUrl;
+                        }
+                    }
+                    closeRotationModal();
+                    updateView();
+                } catch(e) {
+                    alert('画像の処理に失敗しました。');
+                    console.error(e);
+                    closeRotationModal();
+                }
+                showProcessing(false);
+            }, 100);
+        });
+
+        $('btn-rotate-template').addEventListener('click', () => {
+            if (!state.templateImage) return;
+            openRotationModal('template', state.templateImage);
+        });
+
+        $('btn-rotate-student').addEventListener('click', () => {
+            if (state.students.length === 0) return;
+            openRotationModal(state.currentStudentIndex, state.students[state.currentStudentIndex].imageUrl);
+        });
+        
+        // --- 表示・フォント設定モーダルの処理 ---
+        const bindModalInput = (sliderId, valId, stateKey, onChange) => {
+            const el = $(sliderId);
+            if (!el) return;
+            el.addEventListener('input', (e) => {
+                const v = Number(e.target.value);
+                state[stateKey] = v;
+                if ($(valId)) $(valId).innerText = v.toFixed(1) + 'x';
+                if (onChange) onChange();
+            });
+        };
+
+        bindModalInput('modal-stamp-size-slider', 'modal-stamp-size-val', 'stampSizeScale', () => { if(state.step===4) renderScoringView(); });
+        bindModalInput('modal-score-size-slider', 'modal-score-size-val', 'scoreSizeScale', () => { if(state.step===4) renderScoringView(); });
+        bindModalInput('modal-total-size-slider', 'modal-total-size-val', 'totalScoreSizeScale', () => { if(state.step===4) renderScoringView(); });
+
+        $('modal-score-font-select').addEventListener('change', e => {
+            state.scoreFontFamily = e.target.value;
+            if (state.step===4) renderScoringView();
+        });
+        $('modal-total-font-select').addEventListener('change', e => {
+            state.totalScoreFontFamily = e.target.value;
+            if (state.step===4) renderScoringView();
+        });
+        $('modal-show-total-score').addEventListener('change', e => {
+            state.showTotalScore = e.target.checked;
+            if (state.step===4) renderScoringView();
+        });
+
+        const openDisplaySettings = () => {
+            $('modal-stamp-size-slider').value = state.stampSizeScale;
+            $('modal-stamp-size-val').innerText = state.stampSizeScale.toFixed(1) + 'x';
+            $('modal-score-size-slider').value = state.scoreSizeScale;
+            $('modal-score-size-val').innerText = state.scoreSizeScale.toFixed(1) + 'x';
+            $('modal-total-size-slider').value = state.totalScoreSizeScale;
+            $('modal-total-size-val').innerText = state.totalScoreSizeScale.toFixed(1) + 'x';
+            
+            $('modal-score-font-select').value = state.scoreFontFamily;
+            $('modal-total-font-select').value = state.totalScoreFontFamily;
+            $('modal-show-total-score').checked = state.showTotalScore;
+            
+            setHidden('display-settings-modal', false);
+        };
+
+        $('btn-open-display-settings').addEventListener('click', openDisplaySettings);
+        $('btn-display-settings-close').addEventListener('click', () => setHidden('display-settings-modal', true));
+        $('btn-display-settings-done').addEventListener('click', () => setHidden('display-settings-modal', true));
+
+
+        // --- Step 2: Zone Editor ---
+        const saveHistory = (newZones) => {
+            state.history.push([...state.zones]);
+            state.zones = newZones;
+            renderEditor();
+        };
+
+        const handleUndo = () => {
+            if (state.history.length > 0) {
+                state.zones = state.history.pop();
+                state.selectedZoneIds = [];
+                renderEditor();
+            }
+        };
+
+        $('btn-undo').addEventListener('click', handleUndo);
+
+        const renumberZones = (zonesArray) => {
+            if (zonesArray.length === 0) return [];
+            
+            let zones = [...zonesArray];
+            
+            // 画面の左半分(0~50%)と右半分(50~100%)でざっくり2段組みとして分ける
+            let leftHalf = zones.filter(z => (z.left + z.width/2) < 0.5);
+            let rightHalf = zones.filter(z => (z.left + z.width/2) >= 0.5);
+            
+            // それぞれの段の中で上から下（同じ行なら左から右）へソートする関数
+            const sortByYThenX = (arr) => {
+                return arr.sort((a, b) => {
+                    // Y座標が3%以上異なる場合は行が違うとみなす
+                    if (Math.abs(a.top - b.top) > 0.03) {
+                        return a.top - b.top;
+                    }
+                    // 同じ行ならX座標でソート
+                    return a.left - b.left;
+                });
+            };
+            
+            leftHalf = sortByYThenX(leftHalf);
+            rightHalf = sortByYThenX(rightHalf);
+            
+            // 左段のあとに右段を結合
+            const result = leftHalf.concat(rightHalf);
+            
+            return result.map((z, index) => ({ ...z, number: String(index + 1) }));
+        };
+
+        $('btn-auto-number').addEventListener('click', () => {
+            saveHistory(renumberZones(state.zones));
+        });
+
+        const updateToolButtons = () => {
+            const tools = ['outer', 'slice', 'select', 'eraser'];
+            tools.forEach(t => {
+                const btn = $(`tool-${t}`);
+                if (state.tool === t) {
+                    btn.className = `tool-btn px-2 py-1 rounded flex items-center gap-1 font-bold text-xs transition-colors whitespace-nowrap shadow text-white ${t==='eraser'?'bg-red-500':(t==='select'?'bg-purple-600':'bg-blue-600')}`;
+                } else {
+                    btn.className = `tool-btn px-2 py-1 rounded flex items-center gap-1 font-bold text-xs transition-colors whitespace-nowrap bg-white text-slate-600 border border-slate-300 ${t==='eraser'?'hover:bg-red-50':(t==='select'?'hover:bg-purple-50':'hover:bg-slate-200')}`;
+                }
+            });
+            
+            const wrapper = $('editor-wrapper');
+            if (state.tool === 'outer' || state.tool === 'select' || state.tool === 'slice') wrapper.style.cursor = 'crosshair';
+            else wrapper.style.cursor = 'pointer';
+        };
+
+        ['outer', 'slice', 'select', 'eraser'].forEach(t => {
+            $(`tool-${t}`).addEventListener('click', () => {
+                state.tool = t;
+                state.selectedZoneIds = [];
+                updateToolButtons();
+                renderEditor();
+            });
+        });
+
+        const renderEditor = () => {
+            $('btn-undo').disabled = state.history.length === 0;
+            $('btn-auto-number').disabled = state.zones.length === 0;
+            $('btn-step-3').disabled = state.zones.length === 0;
+            $('zone-count').innerText = `${state.zones.length}問`;
+            
+            const totalMaxScore = state.zones.reduce((sum, z) => sum + z.maxScore, 0);
+            $('zone-total-score').innerText = `満点: ${totalMaxScore}点`;
+
+            const overlay = $('editor-overlay');
+            overlay.innerHTML = '';
+
+            state.zones.forEach(z => {
+                const isSelected = state.selectedZoneIds.includes(z.id);
+                const el = document.createElement('div');
+                el.style.position = 'absolute';
+                el.style.left = `${z.left * 100}%`;
+                el.style.top = `${z.top * 100}%`;
+                el.style.width = `${z.width * 100}%`;
+                el.style.height = `${z.height * 100}%`;
+                el.style.border = `2px solid ${isSelected ? '#9333ea' : '#3b82f6'}`;
+                el.style.backgroundColor = isSelected ? 'rgba(147, 51, 234, 0.2)' : 'rgba(59, 130, 246, 0.1)';
+                el.style.pointerEvents = 'none';
+
+                const label = document.createElement('span');
+                label.className = `absolute -top-6 left-0 text-white text-xs px-2 py-1 rounded font-bold shadow ${isSelected ? 'bg-purple-600' : 'bg-blue-500'}`;
+                label.innerText = `問 ${z.number}`;
+                el.appendChild(label);
+                overlay.appendChild(el);
+            });
+
+            if (!state.isDragging && state.hoveredZone && state.tool === 'eraser') {
+                const hz = state.hoveredZone;
+                const hEl = document.createElement('div');
+                hEl.style.position = 'absolute';
+                hEl.style.pointerEvents = 'none';
+                hEl.style.zIndex = 30;
+
+                hEl.style.left = `${hz.left*100}%`; hEl.style.top = `${hz.top*100}%`;
+                hEl.style.width = `${hz.width*100}%`; hEl.style.height = `${hz.height*100}%`;
+                hEl.style.backgroundColor = 'rgba(239, 68, 68, 0.5)';
+                
+                overlay.appendChild(hEl);
+            }
+
+            if (state.isDragging) {
+                const dx = Math.abs(state.currentPos.x - state.startPos.x);
+                const dy = Math.abs(state.currentPos.y - state.startPos.y);
+
+                if (state.tool === 'outer' || state.tool === 'select') {
+                    const left = Math.min(state.startPos.x, state.currentPos.x);
+                    const top = Math.min(state.startPos.y, state.currentPos.y);
+                    
+                    const dEl = document.createElement('div');
+                    dEl.style.position = 'absolute';
+                    dEl.style.left = `${left*100}%`; dEl.style.top = `${top*100}%`;
+                    dEl.style.width = `${dx*100}%`; dEl.style.height = `${dy*100}%`;
+                    dEl.style.pointerEvents = 'none';
+                    dEl.style.zIndex = 40;
+
+                    if (state.tool === 'outer') {
+                        dEl.style.border = '2px dashed #ef4444'; dEl.style.backgroundColor = 'rgba(239, 68, 68, 0.2)';
+                    } else if (state.tool === 'select') {
+                        dEl.style.border = '1px solid #9333ea'; dEl.style.backgroundColor = 'rgba(147, 51, 234, 0.15)';
+                    }
+                    overlay.appendChild(dEl);
+                } else if (state.tool === 'slice') {
+                    const dEl = document.createElement('div');
+                    dEl.style.position = 'absolute';
+                    dEl.style.backgroundColor = '#ef4444';
+                    dEl.style.pointerEvents = 'none';
+                    dEl.style.zIndex = 40;
+
+                    if (dx > dy) {
+                        const left = Math.min(state.startPos.x, state.currentPos.x);
+                        dEl.style.left = `${left*100}%`;
+                        dEl.style.top = `${state.startPos.y*100}%`;
+                        dEl.style.width = `${dx*100}%`;
+                        dEl.style.height = '2px';
+                        dEl.style.transform = 'translateY(-1px)';
+                    } else {
+                        const top = Math.min(state.startPos.y, state.currentPos.y);
+                        dEl.style.left = `${state.startPos.x*100}%`;
+                        dEl.style.top = `${top*100}%`;
+                        dEl.style.width = '2px';
+                        dEl.style.height = `${dy*100}%`;
+                        dEl.style.transform = 'translateX(-1px)';
+                    }
+                    overlay.appendChild(dEl);
+                }
+            }
+
+            const inspector = $('zone-inspector');
+            inspector.innerHTML = '';
+
+            if (state.zones.length === 0) {
+                inspector.innerHTML = '<p class="text-sm text-slate-400 text-center py-8">左の画像から枠を作成してください</p>';
+            } else if (state.selectedZoneIds.length === 0) {
+                inspector.innerHTML = `
+                    <div class="text-center py-6 text-slate-400 space-y-2">
+                        <i class="fa-solid fa-arrow-pointer text-3xl mb-2"></i>
+                        <p class="text-sm font-bold text-slate-500">枠が選択されていません</p>
+                        <p class="text-xs">「選択」ツールで枠をクリックすると<br>番号や配点を編集できます</p>
+                    </div>
+                    <div class="mt-6 pt-6 border-t border-slate-200">
+                        <p class="text-sm font-bold text-slate-600 mb-3"><i class="fa-solid fa-magnifying-glass"></i> 番号を指定して配点を変更</p>
+                        <div class="space-y-3 bg-white p-3 rounded-lg border border-slate-200 shadow-sm">
+                            <div class="flex items-center gap-2">
+                                <span class="text-xs text-slate-500 w-10">問番号</span>
+                                <input type="text" id="direct-edit-num" class="border border-slate-300 rounded px-2 py-1 w-full text-sm font-bold outline-none focus:border-blue-500" placeholder="例: 1, 2a">
+                            </div>
+                            <div class="flex items-center gap-2">
+                                <span class="text-xs text-slate-500 w-10">配点</span>
+                                <input type="number" id="direct-edit-score" class="border border-slate-300 rounded px-2 py-1 w-full text-sm font-bold text-red-600 outline-none focus:border-red-500" placeholder="点数">
+                            </div>
+                            <button id="btn-direct-edit-apply" class="w-full bg-slate-800 hover:bg-slate-700 text-white font-bold py-1.5 rounded transition-colors text-sm">変更を適用</button>
+                        </div>
+                    </div>
+                `;
+                $('btn-direct-edit-apply').addEventListener('click', () => {
+                    const targetNum = $('direct-edit-num').value.trim();
+                    const newScore = Number($('direct-edit-score').value);
+                    if(!targetNum || isNaN(newScore) || newScore < 0) return;
+                    
+                    let changed = false;
+                    const newZones = state.zones.map(z => {
+                        if(z.number === targetNum) {
+                            changed = true;
+                            return {...z, maxScore: newScore};
+                        }
+                        return z;
+                    });
+                    if(changed) {
+                        saveHistory(newZones);
+                    } else {
+                        alert(`問番号「${targetNum}」が見つかりませんでした`);
+                    }
+                });
+            } else if (state.selectedZoneIds.length === 1) {
+                const z = state.zones.find(z => z.id === state.selectedZoneIds[0]);
+                if(z) {
+                    inspector.innerHTML = `
+                        <div class="bg-blue-50 border border-blue-200 rounded-lg p-3 shadow-sm animate-in fade-in zoom-in duration-200">
+                            <div class="text-sm font-bold text-blue-800 mb-3 flex justify-between items-center">
+                                <span>選択中の枠 (1問)</span>
+                            </div>
+                            <div class="space-y-2 bg-white p-2 rounded border border-blue-100">
+                                <div class="flex items-center gap-2">
+                                    <span class="text-xs text-slate-500 w-8">問題</span>
+                                    <input type="text" id="edit-single-num" value="${z.number}" class="border border-slate-300 rounded px-2 py-1 w-full text-sm font-bold outline-none focus:border-blue-500" />
+                                </div>
+                                <div class="flex items-center gap-2">
+                                    <span class="text-xs text-slate-500 w-8">配点</span>
+                                    <input type="number" id="edit-single-score" value="${z.maxScore}" class="border border-slate-300 rounded px-2 py-1 w-full text-sm font-bold text-red-600 outline-none focus:border-red-500" />
+                                </div>
+                            </div>
+                            <div class="mt-3 pt-3 border-t border-blue-200 flex justify-end">
+                                <button id="btn-del-single-zone" class="text-red-500 hover:text-red-700 hover:bg-red-50 px-2 py-1 rounded text-xs font-bold transition-colors flex items-center gap-1">
+                                    <i class="fa-solid fa-trash"></i> この枠を削除
+                                </button>
+                            </div>
+                        </div>
+                    `;
+                    $('edit-single-num').addEventListener('change', e => updateZone(z.id, 'number', e.target.value));
+                    $('edit-single-score').addEventListener('change', e => updateZone(z.id, 'maxScore', Number(e.target.value)));
+                    $('btn-del-single-zone').addEventListener('click', () => {
+                        saveHistory(state.zones.filter(zone => zone.id !== z.id));
+                        state.selectedZoneIds = [];
+                        renderEditor();
+                    });
+                }
+            } else {
+                inspector.innerHTML = `
+                    <div class="bg-purple-50 border border-purple-200 rounded-lg p-3 shadow-sm animate-in fade-in zoom-in duration-200">
+                        <div class="text-sm font-bold text-purple-800 mb-3 flex justify-between items-center">
+                            <span>選択中の枠 (${state.selectedZoneIds.length}問)</span>
+                        </div>
+                        <div class="space-y-3 bg-white p-2 rounded border border-purple-100">
+                            <div>
+                                <span class="text-[10px] text-slate-500 block mb-1">一括配点</span>
+                                <div class="flex gap-1">
+                                    <input type="number" id="input-bulk-score" value="1" class="border border-purple-300 rounded px-2 py-1 w-full text-sm font-bold text-right outline-none focus:border-purple-500" placeholder="点数" />
+                                    <button id="btn-apply-bulk-score" class="bg-purple-600 hover:bg-purple-700 text-white font-bold px-3 py-1 rounded transition-colors text-xs whitespace-nowrap">適用</button>
+                                </div>
+                            </div>
+                            <div class="border-t border-purple-100 pt-2">
+                                <span class="text-[10px] text-slate-500 block mb-1">選択枠に自動連番（上→下、左→右）</span>
+                                <div class="flex gap-1 items-center">
+                                    <input type="text" id="input-bulk-start-num" value="1" class="border border-purple-300 rounded px-2 py-1 w-full text-sm font-bold outline-none focus:border-purple-500" placeholder="開始 (例:1, 2-1)" />
+                                    <button id="btn-apply-bulk-num" class="bg-purple-600 hover:bg-purple-700 text-white font-bold px-3 py-1 rounded transition-colors text-xs whitespace-nowrap">連番</button>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="mt-3 pt-3 border-t border-purple-200 flex justify-end">
+                            <button id="btn-del-bulk-zone" class="text-red-500 hover:text-red-700 hover:bg-red-50 px-2 py-1 rounded text-xs font-bold transition-colors flex items-center gap-1">
+                                <i class="fa-solid fa-trash"></i> 選択枠を削除
+                            </button>
+                        </div>
+                    </div>
+                `;
+                
+                $('btn-apply-bulk-score').addEventListener('click', () => {
+                    const bulkScore = Number($('input-bulk-score').value);
+                    const newZones = state.zones.map(z => state.selectedZoneIds.includes(z.id) ? { ...z, maxScore: bulkScore } : z);
+                    saveHistory(newZones);
+                });
+                
+                $('btn-apply-bulk-num').addEventListener('click', () => {
+                    const startStr = $('input-bulk-start-num').value.trim() || "1";
+                    let prefix = "";
+                    let startNum = 1;
+                    let hasNum = false;
+
+                    const match = startStr.match(/^(.*?)(\d+)$/);
+                    if (match) {
+                        prefix = match[1];
+                        startNum = parseInt(match[2], 10);
+                        hasNum = true;
+                    } else {
+                        prefix = startStr;
+                    }
+
+                    const selectedZones = state.zones.filter(z => state.selectedZoneIds.includes(z.id));
+                    selectedZones.sort((a, b) => {
+                        if (Math.abs(a.top - b.top) > 0.03) {
+                            return a.top - b.top;
+                        }
+                        return a.left - b.left;
+                    });
+
+                    let newZones = [...state.zones];
+                    selectedZones.forEach((sz, i) => {
+                        let newNumStr = "";
+                        if (hasNum) {
+                            newNumStr = `${prefix}${startNum + i}`;
+                        } else {
+                            newNumStr = `${prefix}${i + 1}`;
+                        }
+                        
+                        const targetIndex = newZones.findIndex(z => z.id === sz.id);
+                        if (targetIndex !== -1) {
+                            newZones[targetIndex] = { ...newZones[targetIndex], number: newNumStr };
+                        }
+                    });
+                    
+                    saveHistory(newZones);
+                });
+
+                $('btn-del-bulk-zone').addEventListener('click', () => {
+                    if(confirm(`${state.selectedZoneIds.length}問の枠を削除しますか？`)) {
+                        saveHistory(state.zones.filter(zone => !state.selectedZoneIds.includes(zone.id)));
+                        state.selectedZoneIds = [];
+                        renderEditor();
+                    }
+                });
+            }
+        };
+
+        const updateZone = (id, field, value) => {
+            state.zones = state.zones.map(z => z.id === id ? { ...z, [field]: value } : z);
+            renderEditor();
+        };
+
+        // Editor Mouse Events
+        const wrapper = $('editor-wrapper');
+        
+        wrapper.addEventListener('mousedown', (e) => {
+            if(e.button !== 0) return;
+            const rect = wrapper.getBoundingClientRect();
+            const x = (e.clientX - rect.left) / rect.width;
+            const y = (e.clientY - rect.top) / rect.height;
+
+            if (state.tool === 'outer' || state.tool === 'select' || state.tool === 'slice') {
+                state.startPos = { x, y };
+                state.currentPos = { x, y };
+                state.isDragging = true;
+                if (state.tool === 'select') state.selectedZoneIds = [];
+            } else {
+                const targetZone = state.zones.find(z => x >= z.left && x <= z.left + z.width && y >= z.top && y <= z.top + z.height);
+                if (!targetZone) return;
+
+                if (state.tool === 'eraser') {
+                    saveHistory(state.zones.filter(z => z.id !== targetZone.id));
+                }
+            }
+            renderEditor();
+        });
+
+        wrapper.addEventListener('mousemove', (e) => {
+            const rect = wrapper.getBoundingClientRect();
+            let x = (e.clientX - rect.left) / rect.width;
+            let y = (e.clientY - rect.top) / rect.height;
+            x = Math.max(0, Math.min(1, x));
+            y = Math.max(0, Math.min(1, y));
+
+            if (state.isDragging) {
+                state.currentPos = { x, y };
+                if (state.tool === 'select') {
+                    const selLeft = Math.min(state.startPos.x, x);
+                    const selTop = Math.min(state.startPos.y, y);
+                    const selWidth = Math.abs(x - state.startPos.x);
+                    const selHeight = Math.abs(y - state.startPos.y);
+                    
+                    state.selectedZoneIds = state.zones.filter(z => {
+                        return !(z.left > selLeft + selWidth || z.left + z.width < selLeft || z.top > selTop + selHeight || z.top + z.height < selTop);
+                    }).map(z => z.id);
+                }
+            } else {
+                if (state.tool === 'eraser') {
+                    state.hoverPos = { x, y };
+                    state.hoveredZone = state.zones.find(z => x >= z.left && x <= z.left + z.width && y >= z.top && y <= z.top + z.height);
+                } else {
+                    state.hoveredZone = null;
+                }
+            }
+            renderEditor();
+        });
+
+        const endDrag = () => {
+            if (!state.isDragging) return;
+            state.isDragging = false;
+            
+            const dx = Math.abs(state.currentPos.x - state.startPos.x);
+            const dy = Math.abs(state.currentPos.y - state.startPos.y);
+
+            if (state.tool === 'outer' || state.tool === 'select') {
+                if (dx <= 0.02 && dy <= 0.02 && state.tool === 'select') {
+                    const clickedZone = state.zones.find(z => state.startPos.x >= z.left && state.startPos.x <= z.left + z.width && state.startPos.y >= z.top && state.startPos.y <= z.top + z.height);
+                    state.selectedZoneIds = clickedZone ? [clickedZone.id] : [];
+                } else if (state.tool === 'outer' && dx > 0.02 && dy > 0.02) {
+                    const left = Math.min(state.startPos.x, state.currentPos.x);
+                    const top = Math.min(state.startPos.y, state.currentPos.y);
+                    saveHistory([...state.zones, {
+                        id: generateId(), left, top, width: dx, height: dy,
+                        number: String(state.zones.length + 1), maxScore: 1
+                    }]);
+                }
+            } else if (state.tool === 'slice') {
+                if (dx > 0.01 || dy > 0.01) {
+                    let newZones = [...state.zones];
+                    let hasChanges = false;
+                    
+                    if (dx > dy) {
+                        const lineY = state.startPos.y;
+                        const minX = Math.min(state.startPos.x, state.currentPos.x);
+                        const maxX = Math.max(state.startPos.x, state.currentPos.x);
+                        
+                        const targetZones = state.zones.filter(z => 
+                            lineY > z.top + 0.01 && lineY < z.top + z.height - 0.01 && 
+                            !(maxX < z.left || minX > z.left + z.width)
+                        );
+                        
+                        if (targetZones.length > 0) {
+                            hasChanges = true;
+                            targetZones.forEach(tz => {
+                                newZones = newZones.filter(z => z.id !== tz.id);
+                                const topZone = { ...tz, id: generateId(), height: lineY - tz.top };
+                                const bottomZone = { ...tz, id: generateId(), top: lineY, height: (tz.top + tz.height) - lineY };
+                                newZones.push(topZone, bottomZone);
+                            });
+                        }
+                    } else {
+                        const lineX = state.startPos.x;
+                        const minY = Math.min(state.startPos.y, state.currentPos.y);
+                        const maxY = Math.max(state.startPos.y, state.currentPos.y);
+                        
+                        const targetZones = state.zones.filter(z => 
+                            lineX > z.left + 0.01 && lineX < z.left + z.width - 0.01 && 
+                            !(maxY < z.top || minY > z.top + z.height)
+                        );
+                        
+                        if (targetZones.length > 0) {
+                            hasChanges = true;
+                            targetZones.forEach(tz => {
+                                newZones = newZones.filter(z => z.id !== tz.id);
+                                const leftZone = { ...tz, id: generateId(), width: lineX - tz.left };
+                                const rightZone = { ...tz, id: generateId(), left: lineX, width: (tz.left + tz.width) - lineX };
+                                newZones.push(leftZone, rightZone);
+                            });
+                        }
+                    }
+                    
+                    if (hasChanges) saveHistory(newZones);
+                }
+            }
+            renderEditor();
+        };
+
+        wrapper.addEventListener('mouseup', endDrag);
+        wrapper.addEventListener('mouseleave', endDrag);
+
+        $('btn-step-3').addEventListener('click', () => {
+            state.step = 3;
+            state.maxStepReached = Math.max(state.maxStepReached, 3);
+            updateView();
+        });
+
+        $('btn-skip-to-step-4').addEventListener('click', () => {
+            state.step = 4;
+            state.maxStepReached = Math.max(state.maxStepReached, 4);
+            updateView();
+        });
+
+        // --- Step 4: Scoring ---
+        const generateHighlightHTML = (zone, color) => {
+            if (!zone) return '';
+            return `
+                <div class="mask-top" style="top:0; left:0; right:0; height:${zone.top*100}%"></div>
+                <div class="mask-bottom" style="top:${(zone.top+zone.height)*100}%; left:0; right:0; bottom:0"></div>
+                <div class="mask-left" style="top:${zone.top*100}%; left:0; width:${zone.left*100}%; height:${zone.height*100}%"></div>
+                <div class="mask-right" style="top:${zone.top*100}%; left:${(zone.left+zone.width)*100}%; right:0; height:${zone.height*100}%"></div>
+                <div style="position:absolute; left:${zone.left*100}%; top:${zone.top*100}%; width:${zone.width*100}%; height:${zone.height*100}%; border:3px solid ${color}; box-shadow:0 0 15px ${color}; pointer-events:none; z-index:20;"></div>
+            `;
+        };
+        
+        const generateCropHTML = (imageUrl, zone, overlaysHtml = '', panX = 0, panY = 0) => {
+            const ratio = (zone.height / zone.width) * 100;
+            const imgW = (1 / zone.width) * 100;
+            const imgH = (1 / zone.height) * 100;
+            const imgL = (-zone.left / zone.width) * 100;
+            const imgT = (-zone.top / zone.height) * 100;
+            
+            const cursorStyle = state.stampMode ? 'crosshair' : 'grab';
+            
+            return `
+            <div class="crop-container" style="position: relative; width: 100%; padding-bottom: ${ratio}%; overflow: hidden; background: #fff; cursor: ${cursorStyle};">
+                <div class="pan-wrapper" style="position: absolute; inset: 0; transform: translate(${panX}%, ${panY}%); will-change: transform;">
+                    <div style="position: absolute; left: ${imgL}%; top: ${imgT}%; width: ${imgW}%; height: ${imgH}%;">
+                        <img src="${imageUrl}" style="width: 100%; height: 100%; max-width: none;" class="drag-none" />
+                        ${overlaysHtml}
+                    </div>
+                </div>
+            </div>
+            `;
+        };
+
+        const renderScoringView = () => {
+            if (state.scoringMode === 'student') {
+                $('btn-mode-student').className = "px-3 py-1.5 text-xs font-bold rounded-md transition-colors bg-white shadow text-blue-700";
+                $('btn-mode-question').className = "px-3 py-1.5 text-xs font-bold rounded-md transition-colors text-slate-500 hover:text-slate-800";
+            } else {
+                $('btn-mode-question').className = "px-3 py-1.5 text-xs font-bold rounded-md transition-colors bg-white shadow text-blue-700";
+                $('btn-mode-student').className = "px-3 py-1.5 text-xs font-bold rounded-md transition-colors text-slate-500 hover:text-slate-800";
+            }
+
+            const selStudent = $('select-student');
+            selStudent.innerHTML = '';
+            state.students.forEach((s, i) => {
+                const opt = document.createElement('option');
+                opt.value = i;
+                opt.innerText = `${i+1}. ${s.name} (${i+1}/${state.students.length}人)`;
+                if(i === state.currentStudentIndex) opt.selected = true;
+                selStudent.appendChild(opt);
+            });
+
+            const selZone = $('select-zone');
+            selZone.innerHTML = '';
+            state.zones.forEach((z, i) => {
+                const opt = document.createElement('option');
+                opt.value = i;
+                opt.innerText = `問${z.number} (${i+1}/${state.zones.length})`;
+                if(i === state.currentZoneIndex) opt.selected = true;
+                selZone.appendChild(opt);
+            });
+
+            const currentStudent = state.students[state.currentStudentIndex];
+            const currentZone = state.zones[state.currentZoneIndex];
+            if (!currentZone) return;
+
+            $('total-score-display').innerText = `合計: ${currentStudent.totalScore} 点`;
+            
+            const btnCirc = $('btn-stamp-circle');
+            const btnCross = $('btn-stamp-cross');
+            btnCirc.className = `px-2 py-1 rounded font-bold text-xs flex items-center gap-1 transition-colors ${state.stampMode === 'circle' ? 'bg-red-500 text-white shadow' : 'text-slate-600 hover:bg-slate-200'}`;
+            btnCross.className = `px-2 py-1 rounded font-bold text-xs flex items-center gap-1 transition-colors ${state.stampMode === 'cross' ? 'bg-blue-500 text-white shadow' : 'text-slate-600 hover:bg-slate-200'}`;
+
+            // --- 個人ごとモード (student) の描画 ---
+            if (state.scoringMode === 'student') {
+                $('scoring-student-mode-container').classList.remove('hidden');
+                $('scoring-question-mode-container').classList.add('hidden');
+                
+                $('nav-student-mode-info').classList.remove('hidden');
+                $('nav-question-mode-info').classList.add('hidden');
+                $('footer-scoring-controls').classList.remove('hidden');
+                $('grid-zoom-container').classList.add('hidden');
+
+                $('student-name-label').innerText = `生徒答案 (${currentStudent.name})`;
+                
+                const tImg = $('scoring-template-img');
+                tImg.src = state.templateImage;
+                const sImg = $('scoring-student-img');
+                sImg.src = currentStudent.imageUrl;
+
+                $('scoring-template-overlay').innerHTML = generateHighlightHTML(currentZone, '#10b981');
+                
+                let sOverlayHTML = generateHighlightHTML(currentZone, '#3b82f6');
+                
+                currentStudent.stamps.forEach(stamp => {
+                    const color = stamp.type === 'circle' ? '#ef4444' : '#3b82f6';
+                    const char = stamp.type === 'circle' ? '〇' : '×';
+                    const z = stamp.zoneId ? state.zones.find(zn => zn.id === stamp.zoneId) : null;
+                    if (z) {
+                        const scalePercent = 60 * state.stampSizeScale;
+                        sOverlayHTML += `
+                        <div style="position:absolute; left:${(z.left + z.width/2)*100}%; top:${(z.top + z.height/2)*100}%; transform:translate(-50%, -50%); width:${z.width*100}%; height:${z.height*100}%; pointer-events:none; z-index:25; display:flex; align-items:center; justify-content:center; overflow:visible;">
+                            <svg viewBox="0 0 100 100" style="width: ${scalePercent}%; height: ${scalePercent}%; overflow:visible;" preserveAspectRatio="xMidYMid meet">
+                                <text x="50" y="50" font-size="90" font-weight="500" text-anchor="middle" dominant-baseline="central" fill="${color}" stroke="#fff" stroke-width="4" stroke-linejoin="round">${char}</text>
+                                <text x="50" y="50" font-size="90" font-weight="500" text-anchor="middle" dominant-baseline="central" fill="${color}">${char}</text>
+                            </svg>
+                        </div>`;
+                    } else {
+                        sOverlayHTML += `<div style="position:absolute; left:${stamp.x*100}%; top:${stamp.y*100}%; transform:translate(-50%, -50%); color:${color}; font-size:calc(3vw * ${state.stampSizeScale}); font-weight:500; pointer-events:none; z-index:25; text-shadow:1px 1px 0 #fff, -1px -1px 0 #fff, 1px -1px 0 #fff, -1px 1px 0 #fff;">${char}</div>`;
+                    }
+                });
+
+                currentStudent.marks.forEach(m => {
+                    const z = state.zones.find(zn => zn.id === m.zoneId);
+                    if(z) {
+                        sOverlayHTML += `<div style="position:absolute; left:calc(${(z.left+z.width)*100}% - 4px); top:calc(${(z.top+z.height)*100}% - 4px); color:#ef4444; font-family:'${state.scoreFontFamily}', sans-serif; font-size:calc(1.0vw * ${state.scoreSizeScale}); font-weight:900; background-color:rgba(255,255,255,0.9); padding:2px 4px; border-radius:4px; transform:translate(-100%, -100%); z-index:25; box-shadow:0 1px 2px rgba(0,0,0,0.2); pointer-events:none; border:1px solid #ef4444;">${m.score}</div>`;
+                    }
+                });
+                
+                // 合計点表示（ドラッグ可能）
+                if (state.showTotalScore) {
+                    sOverlayHTML += `<div class="total-score-label drag-none" style="position:absolute; left:${state.totalScorePos.x*100}%; top:${state.totalScorePos.y*100}%; transform:translate(-50%, -50%); color:#ef4444; font-family:'${state.totalScoreFontFamily}', sans-serif; font-size:clamp(0.8rem, calc(2.5vw * ${state.totalScoreSizeScale}), 4rem); font-weight:900; background-color:rgba(255,255,255,0.9); padding:8px 16px; border-radius:8px; z-index:40; box-shadow:0 4px 10px rgba(0,0,0,0.3); border:2px solid #ef4444; cursor:move; pointer-events:auto; white-space:nowrap;" title="ドラッグで全生徒の合計点表示位置を変更できます">合計: ${currentStudent.totalScore} 点</div>`;
+                }
+                
+                $('scoring-student-overlay').innerHTML = sOverlayHTML;
+
+                $('nav-display-main').innerText = `問 ${currentZone.number}`;
+                $('nav-label-sub').innerText = `生徒: ${currentStudent.name} (${state.currentStudentIndex + 1}/${state.students.length})`;
+                $('full-score-val').innerText = currentZone.maxScore;
+                
+                $('btn-prev-action').disabled = (state.currentStudentIndex === 0 && state.currentZoneIndex === 0);
+
+                const rightWrapper = $('right-container');
+                if(state.stampMode) {
+                    rightWrapper.classList.add('cursor-crosshair', 'border-blue-500', 'ring-4', 'ring-blue-200');
+                    rightWrapper.classList.remove('border-slate-300');
+                } else {
+                    rightWrapper.classList.remove('cursor-crosshair', 'border-blue-500', 'ring-4', 'ring-blue-200');
+                    rightWrapper.classList.add('border-slate-300');
+                }
+
+                setTimeout(() => {
+                    scrollToZone($('left-container'), tImg, currentZone);
+                    scrollToZone(rightWrapper, sImg, currentZone);
+                }, 50);
+            } 
+            // --- 串刺しモード (question) の描画 ---
+            else {
+                $('scoring-student-mode-container').classList.add('hidden');
+                $('scoring-question-mode-container').classList.remove('hidden');
+                
+                $('nav-student-mode-info').classList.add('hidden');
+                $('nav-question-mode-info').classList.remove('hidden');
+                $('footer-scoring-controls').classList.add('hidden');
+                $('grid-zoom-container').classList.remove('hidden');
+
+                $('nav-display-question-number').innerText = `問 ${currentZone.number}`;
+                $('nav-display-question-score').innerText = `配点: ${currentZone.maxScore}点`;
+                $('btn-prev-action').disabled = (state.currentZoneIndex === 0);
+
+                // --- Pagination Logic ---
+                const totalPages = Math.max(1, Math.ceil(state.students.length / Q_PAGE_SIZE));
+                if (state.qModePage >= totalPages) state.qModePage = totalPages - 1;
+                if (state.qModePage < 0) state.qModePage = 0;
+
+                $('qmode-page-info').innerText = `${state.qModePage + 1} / ${totalPages}`;
+                $('btn-qmode-prev-page').disabled = state.qModePage === 0;
+                $('btn-qmode-next-page').disabled = state.qModePage === totalPages - 1;
+
+                const startIndex = state.qModePage * Q_PAGE_SIZE;
+                const endIndex = Math.min(startIndex + Q_PAGE_SIZE, state.students.length);
+                const displayStudents = state.students.slice(startIndex, endIndex);
+
+                const tp = state.templatePans[currentZone.id] || {x: 0, y: 0};
+                const sp = state.studentPans[currentZone.id] || {x: 0, y: 0};
+
+                const grid = $('question-mode-students-grid');
+                grid.innerHTML = '';
+                grid.style.gridTemplateColumns = `repeat(auto-fill, minmax(${state.gridColWidth}px, 1fr))`;
+                
+                const gridWrapper = $('question-mode-grid-wrapper');
+                if(state.stampMode) {
+                    gridWrapper.classList.add('border-blue-500', 'ring-4', 'ring-blue-200');
+                    gridWrapper.classList.remove('border-slate-300');
+                } else {
+                    gridWrapper.classList.remove('border-blue-500', 'ring-4', 'ring-blue-200');
+                    gridWrapper.classList.add('border-slate-300');
+                }
+
+                // 1. 模範解答カード
+                const templateCard = document.createElement('div');
+                templateCard.className = "bg-white rounded shadow-sm border-2 border-emerald-500 overflow-hidden flex flex-col hover:shadow-md h-full relative";
+                templateCard.innerHTML = `
+                    <div class="bg-emerald-600 text-white text-[11px] px-1.5 py-0.5 font-bold flex justify-between items-center shrink-0">
+                        <span class="truncate pr-1"><i class="fa-solid fa-check-double mr-1"></i>模範解答</span>
+                        <span class="bg-white text-emerald-800 px-1 rounded-[3px] text-[9px]"><i class="fa-solid fa-arrows-up-down-left-right"></i></span>
+                    </div>
+                    <div class="crop-area relative flex-1 flex flex-col justify-center bg-slate-100" data-idx="template">
+                        ${generateCropHTML(state.templateImage, currentZone, '', tp.x, tp.y)}
+                    </div>
+                    <div class="p-1 flex items-center justify-center bg-slate-50 shrink-0 border-t border-slate-200 min-h-[30px]">
+                         <span class="text-[11px] font-bold text-emerald-600 leading-none">配点: ${currentZone.maxScore}点</span>
+                    </div>
+                `;
+                grid.appendChild(templateCard);
+
+                // 2. 生徒カードを追加 (現在のページの生徒のみ)
+                displayStudents.forEach((s, relativeIdx) => {
+                    const originalIdx = startIndex + relativeIdx;
+                    let overlayHtml = '';
+                    
+                    s.stamps.forEach(stamp => {
+                        const color = stamp.type === 'circle' ? '#ef4444' : '#3b82f6';
+                        const char = stamp.type === 'circle' ? '〇' : '×';
+                        const z = stamp.zoneId ? state.zones.find(zn => zn.id === stamp.zoneId) : null;
+                        if (z) {
+                            const scalePercent = 60 * state.stampSizeScale;
+                            overlayHtml += `
+                            <div style="position:absolute; left:${(z.left + z.width/2)*100}%; top:${(z.top + z.height/2)*100}%; transform:translate(-50%, -50%); width:${z.width*100}%; height:${z.height*100}%; pointer-events:none; z-index:25; display:flex; align-items:center; justify-content:center; overflow:visible;">
+                                <svg viewBox="0 0 100 100" style="width: ${scalePercent}%; height: ${scalePercent}%; overflow:visible;" preserveAspectRatio="xMidYMid meet">
+                                    <text x="50" y="50" font-size="90" font-weight="500" text-anchor="middle" dominant-baseline="central" fill="${color}" stroke="#fff" stroke-width="4" stroke-linejoin="round">${char}</text>
+                                    <text x="50" y="50" font-size="90" font-weight="500" text-anchor="middle" dominant-baseline="central" fill="${color}">${char}</text>
+                                </svg>
+                            </div>`;
+                        } else {
+                            overlayHtml += `<div style="position:absolute; left:${stamp.x*100}%; top:${stamp.y*100}%; transform:translate(-50%, -50%); color:${color}; font-size:clamp(${1.0 * state.stampSizeScale}rem, ${3 * state.stampSizeScale}vw, ${3 * state.stampSizeScale}rem); font-weight:500; pointer-events:none; text-shadow:1px 1px 0 #fff, -1px -1px 0 #fff, 1px -1px 0 #fff, -1px 1px 0 #fff;">${char}</div>`;
+                        }
+                    });
+                    
+                    const mark = s.marks.find(m => m.zoneId === currentZone.id);
+                    if (mark) {
+                        overlayHtml += `<div style="position:absolute; left:calc(${(currentZone.left+currentZone.width)*100}% - 4px); top:calc(${(currentZone.top+currentZone.height)*100}% - 4px); color:#ef4444; font-family:'${state.scoreFontFamily}', sans-serif; font-size:clamp(calc(0.5rem * ${state.scoreSizeScale}), calc(1vw * ${state.scoreSizeScale}), calc(1rem * ${state.scoreSizeScale})); font-weight:900; background-color:rgba(255,255,255,0.9); padding:2px 4px; border-radius:4px; transform:translate(-100%, -100%); box-shadow:0 1px 2px rgba(0,0,0,0.2); pointer-events:none; border:1px solid #ef4444; white-space:nowrap;">${mark.score}</div>`;
+                    }
+                    
+                    const card = document.createElement('div');
+                    card.className = "bg-white rounded shadow-sm border border-slate-200 overflow-hidden flex flex-col transition-all hover:border-blue-400 h-full";
+                    card.innerHTML = `
+                        <div class="bg-blue-600 text-white px-1.5 py-0.5 flex justify-between items-center shrink-0">
+                          <span class="truncate pr-1 text-[11px] font-bold" title="${originalIdx+1}. ${s.name}">${originalIdx+1}. ${s.name}</span>
+                          <span class="bg-white text-blue-800 px-1 rounded-[3px] text-[9px] font-bold whitespace-nowrap">計${s.totalScore}</span>
+                        </div>
+                        <div class="crop-area relative border-b border-slate-200 flex-1 flex flex-col justify-center bg-slate-100" data-idx="${originalIdx}">
+                            ${generateCropHTML(s.imageUrl, currentZone, overlayHtml, sp.x, sp.y)}
+                        </div>
+                        <div class="p-1 flex items-center justify-between bg-slate-50 gap-1 shrink-0">
+                           <button class="btn-full flex-1 py-0.5 bg-red-50 hover:bg-red-100 text-red-600 rounded-[3px] border border-red-200 font-bold text-[11px] transition-colors whitespace-nowrap" title="満点" data-idx="${originalIdx}">〇</button>
+                           <button class="btn-zero flex-1 py-0.5 bg-blue-50 hover:bg-blue-100 text-blue-600 rounded-[3px] border border-blue-200 font-bold text-[11px] transition-colors whitespace-nowrap" title="0点" data-idx="${originalIdx}">×</button>
+                           <input type="number" class="w-10 sm:w-12 px-1 py-0.5 border border-slate-300 rounded-[3px] text-right text-[11px] font-bold focus:ring-1 focus:ring-blue-500 outline-none inp-custom hide-arrows" placeholder="点" data-idx="${originalIdx}" />
+                        </div>
+                    `;
+                    grid.appendChild(card);
+                });
+
+                // Attach Events for Grid Cards
+                grid.querySelectorAll('.btn-full').forEach(btn => btn.addEventListener('click', (e) => {
+                    handleScoreForGrid(Number(e.currentTarget.dataset.idx), currentZone.maxScore, true);
+                }));
+                grid.querySelectorAll('.btn-zero').forEach(btn => btn.addEventListener('click', (e) => {
+                    handleScoreForGrid(Number(e.currentTarget.dataset.idx), 0, false);
+                }));
+                grid.querySelectorAll('.inp-custom').forEach(inp => {
+                    const applyScore = (ev) => {
+                        const val = ev.target.value;
+                        if (val === '') return;
+                        const s = Math.min(currentZone.maxScore, Math.max(0, Number(val)));
+                        handleScoreForGrid(Number(ev.target.dataset.idx), s, null);
+                    };
+                    inp.addEventListener('change', applyScore);
+                    inp.addEventListener('keydown', (ev) => { if(ev.key === 'Enter') applyScore(ev); });
+                });
+            }
+        };
+
+        const scrollToZone = (container, img, zone) => {
+            if (!container || !img || !zone) return;
+            const imgHeight = img.clientHeight;
+            const y = zone.top * imgHeight;
+            container.scrollTo({ top: Math.max(0, y - container.clientHeight / 4), behavior: 'smooth' });
+        };
+
+        // Handlers for Scoring Logic
+        const handleScore = (score, isCorrect, isManual = false) => {
+            const zone = state.zones[state.currentZoneIndex];
+            const st = state.students[state.currentStudentIndex];
+            
+            const markIndex = st.marks.findIndex(m => m.zoneId === zone.id);
+            if (markIndex >= 0) st.marks[markIndex] = { zoneId: zone.id, score };
+            else st.marks.push({ zoneId: zone.id, score });
+
+            if (isCorrect !== null) {
+                st.stamps = st.stamps.filter(s => !(s.auto && s.zoneId === zone.id));
+                st.stamps.push({
+                    x: zone.left + zone.width / 2,
+                    y: zone.top + zone.height / 2,
+                    type: isCorrect ? 'circle' : 'cross',
+                    auto: true,
+                    zoneId: zone.id
+                });
+            }
+
+            st.totalScore = st.marks.reduce((sum, m) => sum + m.score, 0);
+
+            if (!isManual) goToNext();
+            else renderScoringView();
+        };
+
+        const handleScoreForGrid = (studentIndex, score, isCorrect) => {
+            const zone = state.zones[state.currentZoneIndex];
+            const st = state.students[studentIndex];
+            
+            const markIndex = st.marks.findIndex(m => m.zoneId === zone.id);
+            if (markIndex >= 0) st.marks[markIndex] = { zoneId: zone.id, score };
+            else st.marks.push({ zoneId: zone.id, score });
+
+            if (isCorrect !== null) {
+                st.stamps = st.stamps.filter(s => !(s.auto && s.zoneId === zone.id));
+                st.stamps.push({
+                    x: zone.left + zone.width / 2,
+                    y: zone.top + zone.height / 2,
+                    type: isCorrect ? 'circle' : 'cross',
+                    auto: true,
+                    zoneId: zone.id
+                });
+            }
+
+            st.totalScore = st.marks.reduce((sum, m) => sum + m.score, 0);
+            renderScoringView(); 
+        };
+
+        const goToNext = () => {
+            if (state.scoringMode === 'student') {
+                if (state.currentZoneIndex < state.zones.length - 1) {
+                    state.currentZoneIndex++;
+                } else if (state.currentStudentIndex < state.students.length - 1) {
+                    state.currentStudentIndex++;
+                    state.currentZoneIndex = 0;
+                } else {
+                    if(confirm('すべての採点が完了しました。結果出力画面へ進みますか？')) {
+                        state.step = 5;
+                        state.maxStepReached = Math.max(state.maxStepReached, 5);
+                        updateView();
+                        return;
+                    }
+                }
+            } else {
+                if (state.currentZoneIndex < state.zones.length - 1) {
+                    state.currentZoneIndex++;
+                    state.qModePage = 0; // 問題が変わったらページをリセット
+                } else {
+                    if(confirm('すべての採点が完了しました。結果出力画面へ進みますか？')) {
+                        state.step = 5;
+                        state.maxStepReached = Math.max(state.maxStepReached, 5);
+                        updateView();
+                        return;
+                    }
+                }
+            }
+            $('input-custom-score').value = '';
+            renderScoringView();
+        };
+
+        // Event Listeners for UI
+        $('btn-mode-student').addEventListener('click', () => { state.scoringMode = 'student'; renderScoringView(); });
+        $('btn-mode-question').addEventListener('click', () => { state.scoringMode = 'question'; renderScoringView(); });
+
+        $('select-student').addEventListener('change', (e) => {
+            state.currentStudentIndex = Number(e.target.value);
+            renderScoringView();
+        });
+
+        $('select-zone').addEventListener('change', (e) => {
+            state.currentZoneIndex = Number(e.target.value);
+            state.qModePage = 0; // ゾーン変更でページリセット
+            renderScoringView();
+        });
+
+        $('btn-stamp-circle').addEventListener('click', () => { state.stampMode = state.stampMode === 'circle' ? null : 'circle'; renderScoringView(); });
+        $('btn-stamp-cross').addEventListener('click', () => { state.stampMode = state.stampMode === 'cross' ? null : 'cross'; renderScoringView(); });
+
+        $('btn-qmode-bulk-full').addEventListener('click', () => {
+            const currentZone = state.zones[state.currentZoneIndex];
+            if(!currentZone) return;
+            if(!confirm(`問 ${currentZone.number} について、全生徒(${state.students.length}名)に満点(${currentZone.maxScore}点)と「〇」を一括で付与しますか？\n※すでに採点済みの点数も上書きされます。`)) return;
+            
+            state.students.forEach(st => {
+                const markIndex = st.marks.findIndex(m => m.zoneId === currentZone.id);
+                if (markIndex >= 0) st.marks[markIndex] = { zoneId: currentZone.id, score: currentZone.maxScore };
+                else st.marks.push({ zoneId: currentZone.id, score: currentZone.maxScore });
+
+                st.stamps = st.stamps.filter(s => !(s.auto && s.zoneId === currentZone.id));
+                st.stamps.push({
+                    x: currentZone.left + currentZone.width / 2,
+                    y: currentZone.top + currentZone.height / 2,
+                    type: 'circle',
+                    auto: true,
+                    zoneId: currentZone.id
+                });
+                st.totalScore = st.marks.reduce((sum, m) => sum + m.score, 0);
+            });
+            renderScoringView();
+        });
+
+        $('btn-qmode-bulk-zero').addEventListener('click', () => {
+            const currentZone = state.zones[state.currentZoneIndex];
+            if(!currentZone) return;
+            if(!confirm(`問 ${currentZone.number} について、全生徒(${state.students.length}名)に0点と「×」を一括で付与しますか？\n※すでに採点済みの点数も上書きされます。`)) return;
+            
+            state.students.forEach(st => {
+                const markIndex = st.marks.findIndex(m => m.zoneId === currentZone.id);
+                if (markIndex >= 0) st.marks[markIndex] = { zoneId: currentZone.id, score: 0 };
+                else st.marks.push({ zoneId: currentZone.id, score: 0 });
+
+                st.stamps = st.stamps.filter(s => !(s.auto && s.zoneId === currentZone.id));
+                st.stamps.push({
+                    x: currentZone.left + currentZone.width / 2,
+                    y: currentZone.top + currentZone.height / 2,
+                    type: 'cross',
+                    auto: true,
+                    zoneId: currentZone.id
+                });
+                st.totalScore = st.marks.reduce((sum, m) => sum + m.score, 0);
+            });
+            renderScoringView();
+        });
+
+        // ズームスライダー
+        $('grid-zoom-slider').addEventListener('input', (e) => {
+            state.gridColWidth = Number(e.target.value);
+            const grid = $('question-mode-students-grid');
+            if (grid) {
+                grid.style.gridTemplateColumns = `repeat(auto-fill, minmax(${state.gridColWidth}px, 1fr))`;
+            }
+        });
+
+        // --- 個人ごとモード：合計点ドラッグ＆スタンプ処理 ---
+        let isDraggingTotalScore = false;
+        let totalScoreEl = null;
+        let imgEl = null;
+
+        $('right-container').addEventListener('mousedown', (e) => {
+            if (state.step !== 4 || state.scoringMode !== 'student') return;
+            
+            const tsLabel = e.target.closest('.total-score-label');
+            if (tsLabel) {
+                // 合計点のドラッグ開始
+                isDraggingTotalScore = true;
+                totalScoreEl = tsLabel;
+                imgEl = $('scoring-student-img');
+                e.preventDefault();
+                e.stopPropagation(); // スタンプ処理などが発火しないようにする
+                return;
+            }
+        });
+
+        document.addEventListener('mousemove', (e) => {
+            if (isDraggingTotalScore && totalScoreEl && imgEl) {
+                const rect = imgEl.getBoundingClientRect();
+                let x = (e.clientX - rect.left) / rect.width;
+                let y = (e.clientY - rect.top) / rect.height;
+                x = Math.max(0, Math.min(1, x));
+                y = Math.max(0, Math.min(1, y));
+                
+                totalScoreEl.style.left = `${x * 100}%`;
+                totalScoreEl.style.top = `${y * 100}%`;
+                state.totalScorePos = { x, y };
+            }
+        });
+
+        document.addEventListener('mouseup', (e) => {
+            if (isDraggingTotalScore) {
+                isDraggingTotalScore = false;
+                totalScoreEl = null;
+                imgEl = null;
+                renderScoringView(); // 最終的な座標で再描画を確定
+            }
+        });
+
+        // 個人ごとモードでのスタンプ
+        $('right-container').addEventListener('click', (e) => {
+            if (!state.stampMode || state.scoringMode !== 'student') return;
+            if (e.target.closest('.total-score-label')) return; // 合計点ラベルをクリックした場合はスタンプを押さない
+            
+            const rightContainer = $('right-container');
+            const wrapper = $('scoring-student-overlay').parentElement;
+            const rect = wrapper.getBoundingClientRect();
+            const x = (e.clientX - rect.left) / rect.width;
+            const y = (e.clientY - rect.top) / rect.height;
+
+            const targetZone = state.zones.find(z => x >= z.left && x <= z.left + z.width && y >= z.top && y <= z.top + z.height);
+            const zoneId = targetZone ? targetZone.id : null;
+
+            const st = state.students[state.currentStudentIndex];
+            st.stamps.push({ x, y, type: state.stampMode, auto: false, zoneId });
+            renderScoringView();
+        });
+
+        $('btn-prev-action').addEventListener('click', () => {
+            if (state.scoringMode === 'student') {
+                if (state.currentZoneIndex > 0) {
+                    state.currentZoneIndex--;
+                } else if (state.currentStudentIndex > 0) {
+                    state.currentStudentIndex--;
+                    state.currentZoneIndex = state.zones.length - 1;
+                }
+            } else {
+                if (state.currentZoneIndex > 0) {
+                    state.currentZoneIndex--;
+                    state.qModePage = 0; // ゾーン変更でページリセット
+                }
+            }
+            $('input-custom-score').value = '';
+            renderScoringView();
+        });
+        
+        $('btn-next-action').addEventListener('click', goToNext);
+
+        // ページネーションのイベントリスナー
+        $('btn-qmode-prev-page').addEventListener('click', () => {
+            if (state.qModePage > 0) {
+                state.qModePage--;
+                renderScoringView();
+            }
+        });
+
+        $('btn-qmode-next-page').addEventListener('click', () => {
+            const totalPages = Math.max(1, Math.ceil(state.students.length / Q_PAGE_SIZE));
+            if (state.qModePage < totalPages - 1) {
+                state.qModePage++;
+                renderScoringView();
+            }
+        });
+
+        $('btn-score-full').addEventListener('click', () => handleScore(state.zones[state.currentZoneIndex].maxScore, true));
+        $('btn-score-zero').addEventListener('click', () => handleScore(0, false));
+        $('btn-score-custom').addEventListener('click', () => {
+            const val = $('input-custom-score').value;
+            if(val === "") return;
+            const max = state.zones[state.currentZoneIndex].maxScore;
+            const s = Math.min(max, Math.max(0, Number(val)));
+            handleScore(s, null, true);
+            $('input-custom-score').value = '';
+        });
+        
+        // --- 串刺しモード用：パン（ドラッグ移動）＆ スタンプ処理 ---
+        let activePanTarget = null;
+        let activePanStateSetter = null;
+        let panStartX = 0, panStartY = 0;
+        let panInitialX = 0, panInitialY = 0;
+        let panMoved = false;
+        let panClickHandler = null;
+
+        document.addEventListener('mousedown', (e) => {
+            if (e.button !== 0) return;
+            if (state.step !== 4 || state.scoringMode !== 'question') return;
+            
+            const cropContainer = e.target.closest('.crop-container');
+            if (!cropContainer) return;
+            
+            activePanTarget = cropContainer.querySelector('.pan-wrapper');
+            if (!activePanTarget) return;
+
+            const area = cropContainer.closest('.crop-area');
+            const idxStr = area ? area.dataset.idx : '';
+            const isTemplate = idxStr === 'template';
+            const idx = isTemplate ? -1 : Number(idxStr);
+            const currentZone = state.zones[state.currentZoneIndex];
+
+            let currentPan;
+            if (isTemplate) {
+                currentPan = state.templatePans[currentZone.id] || {x: 0, y: 0};
+                activePanStateSetter = (x, y) => { state.templatePans[currentZone.id] = {x, y}; };
+                panClickHandler = null;
+            } else {
+                currentPan = state.studentPans[currentZone.id] || {x: 0, y: 0};
+                activePanStateSetter = (x, y) => { state.studentPans[currentZone.id] = {x, y}; };
+                
+                panClickHandler = (ev) => {
+                    if (!state.stampMode) return;
+                    const rect = cropContainer.getBoundingClientRect();
+                    const clickRelX = (ev.clientX - rect.left) / rect.width;
+                    const clickRelY = (ev.clientY - rect.top) / rect.height;
+                    
+                    const unpannedRelX = clickRelX - (currentPan.x / 100);
+                    const unpannedRelY = clickRelY - (currentPan.y / 100);
+                    
+                    const absX = currentZone.left + unpannedRelX * currentZone.width;
+                    const absY = currentZone.top + unpannedRelY * currentZone.height;
+                    
+                    state.students[idx].stamps.push({ x: absX, y: absY, type: state.stampMode, auto: false, zoneId: currentZone.id });
+                    renderScoringView();
+                };
+            }
+
+            panStartX = e.clientX;
+            panStartY = e.clientY;
+            panInitialX = currentPan.x;
+            panInitialY = currentPan.y;
+            panMoved = false;
+            
+            cropContainer.style.cursor = 'grabbing';
+            e.preventDefault(); // テキスト選択などを防止
+        });
+
+        document.addEventListener('mousemove', (e) => {
+            if (!activePanTarget) return;
+            
+            const dx = e.clientX - panStartX;
+            const dy = e.clientY - panStartY;
+            if (Math.abs(dx) > 3 || Math.abs(dy) > 3) panMoved = true;
+
+            const containerRect = activePanTarget.parentElement.getBoundingClientRect();
+            const dxPercent = (dx / containerRect.width) * 100;
+            const dyPercent = (dy / containerRect.height) * 100;
+
+            const newX = panInitialX + dxPercent;
+            const newY = panInitialY + dyPercent;
+
+            if (activePanStateSetter) {
+                // 模範解答は自身だけ、生徒は全員分を動かす
+                if (activePanTarget.closest('.crop-area[data-idx="template"]')) {
+                    activePanTarget.style.transform = `translate(${newX}%, ${newY}%)`;
+                } else {
+                    const allWrappers = document.querySelectorAll('#question-mode-students-grid .crop-area:not([data-idx="template"]) .pan-wrapper');
+                    allWrappers.forEach(wrap => {
+                        wrap.style.transform = `translate(${newX}%, ${newY}%)`;
+                    });
+                }
+            }
+        });
+
+        document.addEventListener('mouseup', (e) => {
+            if (!activePanTarget) return;
+            const container = activePanTarget.parentElement;
+            container.style.cursor = state.stampMode ? 'crosshair' : 'grab';
+
+            if (panMoved) {
+                const dx = e.clientX - panStartX;
+                const dy = e.clientY - panStartY;
+                const containerRect = container.getBoundingClientRect();
+                const newX = panInitialX + (dx / containerRect.width) * 100;
+                const newY = panInitialY + (dy / containerRect.height) * 100;
+                
+                if (activePanStateSetter) activePanStateSetter(newX, newY);
+            } else {
+                if (panClickHandler) panClickHandler(e);
+            }
+
+            activePanTarget = null;
+            activePanStateSetter = null;
+            panClickHandler = null;
+        });
+
+        // --- Step 5: Results & Export ---
+        const renderResultTable = () => {
+            $('result-total-students').innerText = `全 ${state.students.length} 名`;
+            const t = $('result-table');
+            
+            let html = `<thead><tr class="bg-slate-100 text-slate-600 text-sm border-b border-slate-200">
+                <th class="p-2 font-bold whitespace-nowrap">生徒名</th>`;
+            
+            state.zones.forEach(z => {
+                html += `<th class="p-2 font-bold text-center">問${z.number}<br/><span class="text-[10px] font-normal">(${z.maxScore}点)</span></th>`;
+            });
+            html += `<th class="p-2 font-black text-blue-700 text-right whitespace-nowrap">合計</th></tr></thead><tbody>`;
+
+            state.students.forEach(s => {
+                html += `<tr class="border-b border-slate-100 hover:bg-slate-50 transition-colors"><td class="p-2 font-medium text-slate-800 text-sm whitespace-nowrap">${s.name}</td>`;
+                state.zones.forEach(z => {
+                    const mark = s.marks.find(m => m.zoneId === z.id);
+                    html += `<td class="p-2 text-center text-slate-600 text-sm">${mark ? mark.score : '-'}</td>`;
+                });
+                html += `<td class="p-2 font-black text-right text-base text-blue-600 whitespace-nowrap">${s.totalScore}</td></tr>`;
+            });
+            html += `</tbody>`;
+            t.innerHTML = html;
+        };
+
+        $('btn-export-csv').addEventListener('click', () => {
+            let csvContent = "data:text/csv;charset=utf-8,\uFEFF";
+            const header = ["生徒ファイル名", ...state.zones.map(z => `問${z.number}(${z.maxScore}点)`), "合計"];
+            csvContent += header.join(",") + "\n";
+
+            state.students.forEach(s => {
+                const row = [s.name];
+                state.zones.forEach(z => {
+                    const mark = s.marks.find(m => m.zoneId === z.id);
+                    row.push(mark ? mark.score : 0);
+                });
+                row.push(s.totalScore);
+                csvContent += row.join(",") + "\n";
+            });
+
+            const link = document.createElement("a");
+            link.href = encodeURI(csvContent);
+            link.download = "scoring_results.csv";
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
+        });
+
+        $('btn-export-pdf').addEventListener('click', async () => {
+            const btn = $('btn-export-pdf');
+            btn.disabled = true;
+            btn.classList.add('opacity-50');
+            $('pdf-icon').className = "fa-solid fa-spinner fa-spin text-3xl";
+            $('pdf-btn-text').innerText = "PDF生成中...";
+
+            try {
+                const { jsPDF } = window.jspdf;
+                let doc;
+
+                for (let i = 0; i < state.students.length; i++) {
+                    const student = state.students[i];
+                    const canvas = document.createElement('canvas');
+                    const ctx = canvas.getContext('2d');
+                    const img = new Image();
+                    img.src = student.imageUrl;
+                    await new Promise(r => img.onload = r);
+
+                    canvas.width = img.naturalWidth;
+                    canvas.height = img.naturalHeight;
+                    ctx.drawImage(img, 0, 0);
+
+                    // 画面表示とPDF出力の比率を完全に一致させるため、キャンバスの幅(100vw相当)を基準に計算
+                    const vw = canvas.width / 100;
+                    
+                    student.stamps.forEach(stamp => {
+                        ctx.textAlign = 'center';
+                        ctx.textBaseline = 'middle';
+                        const color = stamp.type === 'circle' ? '#ef4444' : '#3b82f6';
+                        const char = stamp.type === 'circle' ? '〇' : '×';
+                        ctx.fillStyle = color;
+
+                        let stampSize = 3 * vw * state.stampSizeScale; // デフォルトサイズ
+                        let x = stamp.x * canvas.width;
+                        let y = stamp.y * canvas.height;
+
+                        const z = stamp.zoneId ? state.zones.find(zn => zn.id === stamp.zoneId) : null;
+                        if (z) {
+                            // 枠の幅と高さの小さい方の 60% にフィットさせる
+                            stampSize = Math.min(z.width * canvas.width, z.height * canvas.height) * 0.6 * state.stampSizeScale;
+                            x = (z.left + z.width/2) * canvas.width;
+                            y = (z.top + z.height/2) * canvas.height;
+                        }
+
+                        ctx.font = `500 ${stampSize}px sans-serif`;
+                        
+                        // 白フチ
+                        ctx.lineWidth = stampSize * 0.04; 
+                        ctx.strokeStyle = '#ffffff';
+                        ctx.strokeText(char, x, y);
+                        ctx.fillText(char, x, y);
+                    });
+                    ctx.font = `900 ${1.0 * vw * state.scoreSizeScale}px '${state.scoreFontFamily}', sans-serif`;
+                    ctx.textAlign = 'right';
+                    ctx.textBaseline = 'middle';
+                    student.marks.forEach(mark => {
+                        const zone = state.zones.find(z => z.id === mark.zoneId);
+                        if (zone) {
+                            const x = (zone.left + zone.width) * canvas.width;
+                            const y = (zone.top + zone.height) * canvas.height;
+                            const text = `${mark.score}`; // 配点(maxScore)は表示せず、得点のみ表示
+                            const m = ctx.measureText(text);
+                            
+                            const fontSize = 1.0 * vw * state.scoreSizeScale;
+                            const boxHeight = fontSize * 1.5;
+                            const padX = fontSize * 0.6;
+                            const margin = fontSize * 0.5;
+                            
+                            // 枠の内側（右下）に収まるよう正確に計算
+                            const rectX = x - m.width - padX * 2 - margin;
+                            const rectY = y - boxHeight - margin;
+                            const rectW = m.width + padX * 2;
+                            const rectH = boxHeight;
+                            
+                            ctx.fillStyle = 'rgba(255,255,255,0.9)';
+                            ctx.fillRect(rectX, rectY, rectW, rectH);
+                            
+                            ctx.lineWidth = Math.max(0.5, vw * 0.05);
+                            ctx.strokeStyle = '#ef4444';
+                            ctx.strokeRect(rectX, rectY, rectW, rectH);
+                            
+                            ctx.fillStyle = '#ef4444';
+                            // テキストを白い四角形の垂直中央、右寄せで描画
+                            ctx.fillText(text, rectX + rectW - padX, rectY + rectH / 2);
+                        }
+                    });
+
+                    // Draw Total Score
+                    if (state.showTotalScore) {
+                        ctx.font = `900 ${2.5 * vw * state.totalScoreSizeScale}px '${state.totalScoreFontFamily}', sans-serif`;
+                        ctx.textAlign = 'center';
+                        ctx.textBaseline = 'middle';
+                        const totalText = `合計: ${student.totalScore} 点`;
+                        const tm = ctx.measureText(totalText);
+                        
+                        const x = canvas.width * state.totalScorePos.x;
+                        const y = canvas.height * state.totalScorePos.y;
+                        
+                        const fontSize = 2.5 * vw * state.totalScoreSizeScale;
+                        const boxHeight = fontSize * 1.6;
+                        const padX = fontSize * 0.8;
+                        
+                        ctx.fillStyle = 'rgba(255,255,255,0.95)';
+                        ctx.fillRect(x - tm.width / 2 - padX, y - boxHeight / 2, tm.width + padX * 2, boxHeight);
+                        ctx.lineWidth = Math.max(2, vw * 0.15);
+                        ctx.strokeStyle = '#ef4444';
+                        ctx.strokeRect(x - tm.width / 2 - padX, y - boxHeight / 2, tm.width + padX * 2, boxHeight);
+                        
+                        ctx.fillStyle = '#ef4444';
+                        ctx.fillText(totalText, x, y + fontSize * 0.05);
+                    }
+
+                    const imgData = canvas.toDataURL('image/jpeg', 0.95);
+                    
+                    const orientation = canvas.width > canvas.height ? 'l' : 'p';
+                    
+                    if (i === 0) {
+                        doc = new jsPDF(orientation, 'mm', 'a4');
+                    } else {
+                        doc.addPage('a4', orientation);
+                    }
+                    
+                    const pdfWidth = doc.internal.pageSize.getWidth();
+                    const pdfHeight = doc.internal.pageSize.getHeight();
+                    const ratio = Math.min(pdfWidth / canvas.width, pdfHeight / canvas.height);
+                    const imgX = (pdfWidth - canvas.width * ratio) / 2;
+                    const imgY = (pdfHeight - canvas.height * ratio) / 2;
+                    doc.addImage(imgData, 'JPEG', imgX, imgY, canvas.width * ratio, canvas.height * ratio);
+                }
+                if(doc) doc.save('scoring_results.pdf');
+            } catch (e) {
+                console.error(e);
+                alert('PDFの生成に失敗しました。');
+            }
+
+            btn.disabled = false;
+            btn.classList.remove('opacity-50');
+            $('pdf-icon').className = "fa-solid fa-download text-2xl";
+            $('pdf-btn-text').innerText = "採点済みPDFをダウンロード";
+        });
+
+        $('btn-back-to-step4').addEventListener('click', () => { state.step = 4; updateView(); });
+        $('btn-reset').addEventListener('click', resetApp);
+
+        // Init
+        updateView();
+
+    </script>
+</body>
+</html>
